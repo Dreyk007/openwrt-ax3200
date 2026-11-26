@@ -125,6 +125,10 @@ Waiting upstream (update this list when one is merged or closed, and drop the fo
 | bridger `patches/100-…` | [nbd168/bridger#17](https://github.com/nbd168/bridger/pull/17) |
 | uclient `patches/10[0-2]-…` (header lines longer than 4 KiB, hangs on an invalid response) | [openwrt/uclient#22](https://github.com/openwrt/uclient/pull/22), closed on 2026-11-15 in favour of [openwrt/uclient#20](https://github.com/openwrt/uclient/pull/20) (Filip722), which took up our review: header lines up to 64 KiB, the same `UCLIENT_ERROR_INVALID_RESPONSE`, also for an invalid chunk length |
 | `feeds-patches/luci/` (DDNS status) | [openwrt/luci#9154](https://github.com/openwrt/luci/pull/9154), in LuCI master since 2026-10-30 (`967b74154a`, `377df0286d`); waiting for `openwrt-25.12` |
+| DFS checkbox of `feeds-patches/luci/0003` (from the Archer A5 v4 build) | [openwrt/luci#9295](https://github.com/openwrt/luci/pull/9295), sent from the Archer build. In LuCI master since 2026-11-23 (`8cbf099781`) as a plain *Exclude DFS channels* flag; waiting for `openwrt-25.12`, then replace ours ([UPGRADING.md 1.3](UPGRADING.md#13-patches-shared-with-the-archer-a5-v4-build)) |
+| `feeds-patches/packages/0002` (https-dns-proxy, from the Archer build) | [openwrt/packages#31416](https://github.com/openwrt/packages/pull/31416), sent from the Archer build. The maintainer points to the same fix in [mossdef-org/https-dns-proxy#13](https://github.com/mossdef-org/https-dns-proxy/pull/13) |
+| mt76 `0329` (from the Archer build) | [openwrt/mt76#1191](https://github.com/openwrt/mt76/pull/1191), sent from the Archer build |
+| `feeds-patches/packages/0001` (xl2tpd as C17, from the Archer build) | Fixed by others: [openwrt/packages#31377](https://github.com/openwrt/packages/pull/31377) (xl2tpd 1.3.20), in master since 2026-11-21; not in `openwrt-25.12` |
 
 ## Working with the owner
 

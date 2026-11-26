@@ -11,8 +11,10 @@ Changes of this fork that belong upstream and are not submitted yet. The owner r
 and submits them ([AGENTS.md](AGENTS.md#upstream-contributions)). Once one is submitted, move it
 to the table there.
 
-- **openwrt/packages, `net/https-dns-proxy`:** the update to upstream HEAD and the `0002` fix (items
-  below), one PR to master, then the backport to 25.12.
+- **https-dns-proxy: the update to upstream HEAD** (`0003`, item below). The package is developed
+  in [mossdef-org/https-dns-proxy](https://github.com/mossdef-org/https-dns-proxy) (Stan Grishin),
+  which goes into openwrt/packages. Propose it there, then the backport to 25.12. The `0002` fix is
+  already submitted (item below).
 - **openwrt/openwrt `[25.12]`: netifd 2026-10-28 or newer.** With it pppd sends Terminate-Request
   and PADT on a sysupgrade (our `0001`–`0006`). Main already has it.
 - **openwrt/openwrt: kernel `981`** (`e7b01bc0202a`, a fix for OpenWrt's own lockless patch
@@ -83,11 +85,16 @@ to the table there.
   `pskb_expand_head()` in a user's log shows where the shared skb comes from: compare with
   [openwrt/openwrt#26151](https://github.com/openwrt/openwrt/issues/26151), where fraglist GRO
   (`rx-gro-list`, on by default in OpenWrt) is suspected.
-- **https-dns-proxy feed patch (`feeds-patches/packages/0002-…`).** Submit it to openwrt/packages
-  (`net/https-dns-proxy`, Stan Grishin): rebase onto master and set `PKG_RELEASE` one above
-  master's. One submission covers the Archer A5 v4 build too, which carries the same patch. Drop it
-  once the feed of the build has the fix; the `doh_backup` cleanup in `99-custom-settings` stays
-  for configurations of earlier builds.
+- **https-dns-proxy feed patch (`feeds-patches/packages/0002-…`).** Nothing to submit from this
+  build.
+  - The Archer A5 v4 build, which carries the same patch, submitted it as
+    [openwrt/packages#31416](https://github.com/openwrt/packages/pull/31416) on 2026-11-23.
+  - On 2026-11-25 the maintainer pointed to
+    [mossdef-org/https-dns-proxy#13](https://github.com/mossdef-org/https-dns-proxy/pull/13) in the
+    package's own repository. Another author opened it on 2026-11-20, with the same fix and a second
+    one for canary entries that were turned off.
+  - Drop `0002` once the feed of the build has the fix through either PR. The `doh_backup` cleanup
+    in `99-custom-settings` stays for configurations of earlier builds.
 - **https-dns-proxy update (`feeds-patches/packages/0003-…`).** While the upstream connection was
   down, both proxies of 2026.05.06 exited every few seconds with `[F] dns_poller.c:39 c-ares needed
   more IO event handler, than the number of provided nameservers: 2`. procd restarted them without
@@ -433,6 +440,16 @@ to the table there.
       `1.1.1.1` (Cloudflare), `8.8.8.8` (Google) and `9.9.9.9` (Quad9, a non-profit; all three
       are anycast and answer ping). No regional resolver such as Yandex's: it is blocked in some
       places.
+    - `interface '@wan'`, the logical interface, and `reset_failure_timer '1'`.
+      - `watchcat.sh` pings through the device it resolves the interface to. The WAN port of
+        this router is the device `wan`, so `interface 'wan'` sends the pings with `-I wan`. On
+        PPPoE that device has no route, every ping fails, and `wan` is restarted every period.
+      - `@wan` pings through the L3 device (`pppoe-wan` on PPPoE, `wan` on DHCP) and restarts
+        `wan`. If that device does not exist yet, for example at boot before PPPoE is up, it
+        pings through the default route.
+      - LuCI's watchcat page lists `@wan` too: its device field (`widgets.DeviceSelect`) shows
+        the network aliases. Picking the device `pppoe-wan` there instead works only while the
+        session is up when watchcat starts.
     - Keep or drop the 6 h reboot: decide after the test.
     - Set it in `99-custom-settings` with its own `ax3200.defaults` flag, and only when
       `/etc/config/watchcat` still equals the package default, so that a user's own setting stays.
@@ -442,6 +459,40 @@ to the table there.
     - during a long ISP outage the restarts must not pile up or reboot the router;
     - the DHCP WAN of the owner, and PPPoE on a bench if one is up again;
     - LuCI's watchcat page shows the new section.
+- **DoH: review and rework the `https-dns-proxy` defaults.**
+  - **Now.** The image keeps the package's two proxies, Cloudflare (`127.0.0.1#5053`) and Google
+    (`#5054`), and dnsmasq asks only them (`noresolv`). When both are unreachable, no name
+    resolves although the connection works.
+  - **Why.** Reports on 4PDA say that Google and Cloudflare become unreachable from time to time
+    on some ISPs. In one of them (2026-11-21) `8.8.8.8` gave no reply for over three hours while
+    the internet worked.
+  - **At least:** two more providers as backups, both in LuCI's provider list
+    (`/usr/share/https-dns-proxy/providers.json`):
+    - Quad9 without filtering: `https://dns10.quad9.net/dns-query`;
+    - AdGuard without filtering: `https://unfiltered.adguard-dns.com/dns-query`.
+
+    They need to be the unfiltered variants, like Cloudflare and Google here. dnsmasq does not ask
+    the same server every time, so a filtering one would block a name only some of the time.
+  - **To review:**
+    - **Failover.** How dnsmasq spreads queries over four servers, and how fast it leaves one that
+      stopped answering. A proxy that cannot reach its upstream does not answer at all. Measure
+      with one proxy's upstream cut off, as in the 2026-11-22 test.
+    - **Memory:** about 3.2 MB RSS per proxy (2026-11-26).
+    - **The ISP's DNS as a last resort.** It would keep names resolving when all DoH is down, but
+      it may answer with a stub for blocked sites, which zapret users avoid. Probably not by
+      default.
+    - **Zapret Manager**, which writes its own DoH setup.
+    - **The clock.** The "DoH with the clock behind" item in Deferred.
+  - **Removed instances stay in dnsmasq** (upstream bug).
+    - Saving fewer instances in LuCI only reloads the service, and the reload does not update
+      dnsmasq. On the owner's router, going from 4 to 2 instances on 2026-11-24 left
+      `127.0.0.1#5055` and `#5056` in the server list, where nothing listens, until the next stop.
+    - So the migration stops the service, changes the instances and starts it again.
+  - **Existing configurations.** Change them only while `/etc/config/https-dns-proxy` still has
+    the two default instances, under an own `ax3200.defaults` flag, so that a user's own or Zapret
+    Manager's setup stays.
+  - **Docs:** the DoH bullet of the README ("Cloudflare and Google out of the box"), in both
+    languages.
 - **25.12.7 (Linux 6.12.113 or newer).** Merge the tag, not the branch: a newer kernel on 25.12.6
   stops the official kmods from loading. On 2026-10-31 `openwrt-25.12` merged into `xq-25.12`
   without conflicts.
