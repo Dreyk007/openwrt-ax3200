@@ -54,8 +54,11 @@ documents do not cover.
   `acl.d`, `po/templates/*.pot` and `po/ru/*.po`.
 - Every `_()` string needs a Russian translation. LuCI's tools keep the catalogues in sync:
   `feeds/luci/build/i18n-scan.pl package/ax3200/<app> > package/ax3200/<app>/po/templates/<name>.pot`,
-  then `feeds/luci/build/i18n-update.pl package/ax3200/<app>/po` (needs gettext), then translate
-  the new `msgstr`s; `msgfmt -c` checks the result.
+  then `feeds/luci/build/i18n-update.pl package/ax3200/<app>/po` (needs gettext). The catalogues
+  are kept sorted, without `#:` locations and without line wrapping, and these tools add both:
+  bring each `.pot` and `.po` back with `msgcat --no-location --no-wrap -s -o <file> <file>` and
+  delete the `.po~` backup that `msgmerge` leaves, so that the diff holds only the new strings.
+  Then translate the new `msgstr`s; `msgfmt -c` checks the result.
 - rpc calls time out: run anything that touches the network (checks, downloads) in the
   background (`(cmd) </dev/null >/dev/null 2>&1 &`) and let the page poll a status file. Do not
   use `start-stop-daemon -x /bin/sh`: it starts nothing while any shell runs.
