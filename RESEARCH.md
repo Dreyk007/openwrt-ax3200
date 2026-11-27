@@ -2,7 +2,7 @@
 
 The measurements behind the decisions of this build, taken in October 2026 on a Redmi AX6S running OpenWrt 25.12.6 (`xq-25.12`) with a real home configuration. Each section ends with the decision it led to.
 
-**Contents:** [Test setup](#test-setup) · [1. irqbalance](#1-irqbalance-vs-packet-steering) · [2. Official kmods](#2-official-kmod-compatibility) · [3. Traffic accounting](#3-traffic-accounting-with-hardware-offloading) · [4. Interface counters](#4-interface-counters-with-hardware-offloading) · [5. CPU governor](#5-cpu-frequency-governor) · [6. Latency](#6-latency-and-jitter) · [7. Kernel hardening](#7-cost-of-kernel-hardening) · [8. Extreme build](#8-extreme-build-experiment-dropped) · [9. WAN bufferbloat](#9-wan-bufferbloat-and-the-need-for-sqm) · [10. mt76 fixes](#10-wi-fi-driver-fixes-from-mt76-master) · [11. Wi-Fi ↔ LAN and bridger](#11-wi-fi--lan-throughput-and-bridger) · [12. Several clients, latency, WED](#12-several-wi-fi-clients-latency-and-wed) · [13. Operating modes](#13-packet-steering-mode-2-and-the-operating-modes) · [14. zapret](#14-zapret-and-flow-offloading) · [15. PPPoE](#15-pppoe-through-the-router-lab)
+**Contents:** [Test setup](#test-setup) · [1. irqbalance](#1-irqbalance-vs-packet-steering) · [2. Official kmods](#2-official-kmod-compatibility) · [3. Traffic accounting](#3-traffic-accounting-with-hardware-offloading) · [4. Interface counters](#4-interface-counters-with-hardware-offloading) · [5. CPU governor](#5-cpu-frequency-governor) · [6. Latency](#6-latency-and-jitter) · [7. Kernel hardening](#7-cost-of-kernel-hardening) · [8. Extreme build](#8-extreme-build-experiment-dropped) · [9. WAN bufferbloat](#9-wan-bufferbloat-and-the-need-for-sqm) · [10. mt76 fixes](#10-wi-fi-driver-fixes-from-mt76-master) · [11. Wi-Fi ↔ LAN and bridger](#11-wi-fi--lan-throughput-and-bridger) · [12. Several clients, latency, WED](#12-several-wi-fi-clients-latency-and-wed) · [13. Operating modes](#13-packet-steering-mode-2-and-the-operating-modes) · [14. zapret](#14-zapret-and-flow-offloading) · [15. PPPoE](#15-pppoe-through-the-router-lab) · [16. From the A5 v4 build](#16-automatic-channel-selection-on-demand-l2tp-and-update-check-limits-from-the-a5-v4-build) · [17. watchcat](#17-watchcat-restart-wan-instead-of-a-reboot)
 
 ## Test setup
 
@@ -636,3 +636,38 @@ Bulk traffic does not suffer. Many new UDP flows, as with torrents, multiply the
    - `uclient-fetch` (`uclient_http_redirect()`) has no option to refuse `https` → `http` redirects.
 
 **Decision:** Keep all three imported groups, dropping `acs_exclude_dfs` at 160/320 MHz in `wifi-scripts` (`hostapd.uc`) and hiding the DFS checkbox there in LuCI; track `uclient-fetch` HTTPS-only redirects and `SIGTERM` exit `0` in [TODO.md](TODO.md).
+
+## 17. watchcat: restart `wan` instead of a reboot
+
+**The package default** (watchcat 1-r25, `/rom/etc/config/watchcat`): `ping_reboot` with `pinghosts '8.8.8.8'` and `period '6h'`, so the router reboots after six hours without a reply from one host.
+
+**Why change it:**
+- In a report on r14 a PPPoE session stayed up without IP traffic for up to 56 minutes, until the user restarted `wan`. On the bench of [section 15](#15-pppoe-through-the-router-lab) the router recovered by itself once the traffic came back, but a real ISP may not resume it.
+- One host is fragile. When an ISP or a route drops `8.8.8.8` for six hours, the router reboots although the internet works. `watchcat.sh` counts a check as passed when any of its hosts answers.
+- A reboot does not end an outage at the ISP.
+
+**Setup** (2026-11-27, the router on r16 with a DHCP WAN): the functions and the main loop of a copy of `/usr/bin/watchcat.sh` (1-r25), run from `/tmp` with real pings. `ifup`, `logger` and every other action of the copy were replaced by scripts that only print. For PPPoE the answers of netifd were replaced (`__NETWORK_CACHE`, `ubus`, `ifstatus`). The router's own watchcat and its configuration stayed as they were.
+
+| Case | Result |
+|---|---|
+| DHCP WAN, `interface '@wan'` or `'wan'` | `ping -I wan`, `ifup wan` |
+| PPPoE WAN with the session up, `'@wan'` | `ping -I pppoe-wan`, `ifup wan` |
+| PPPoE WAN with the session up, `'wan'` | `ping -I wan`: the port under the session, which has no route, so every ping fails |
+| PPPoE WAN with the session down, `'@wan'` | no `-I`: the pings go through the default route |
+| `restart_iface`, `period 240`, `pingperiod 60`, three addresses that never answer (RFC 5737) | the first `ifup wan` 4 min 30 s after the start, then one every 4 min (3 in 12.5 min), no reboot |
+| The same, one of the three answers (`1.1.1.1`) | no `ifup` in 9 min |
+| The same, all three answer | nothing logged, no `ifup` in 9 min |
+
+- A check with all three hosts silent takes 30 s: BusyBox `ping` waits 10 s per host.
+- `reset_failure_timer` changes nothing measurable here. Its default 0 counts the next period from the start of the restart, `1` from its end, and `ifup` returns at once.
+- `@wan` is resolved once, when watchcat starts. After switching the WAN between DHCP and PPPoE without a reboot, watchcat keeps pinging through the old device until it restarts.
+
+**Decision:**
+- `99-custom-settings` sets watchcat once per configuration (`ax3200.defaults.watchcat`), and only while `uci show watchcat` equals that of `/rom/etc/config/watchcat`.
+- The new setting is one `restart_iface` section: `interface '@wan'`, `period '4m'`, `pingperiod '1m'`, and the hosts `1.1.1.1`, `8.8.8.8` and `9.9.9.9`. These are anycast resolvers of three operators, given by IP so that DNS does not matter. A regional resolver is left out: it is blocked in some places.
+- The 6 h reboot is dropped.
+- Configurations without `wan` (access points) and with an L2TP or PPTP interface keep the package default. Such a tunnel usually runs over a DHCP `wan` that does not reach the internet by itself, so pings through `wan` would fail and each restart would drop the tunnel.
+- Still to test on the router ([TODO.md](TODO.md)):
+  - an outage with the IP traffic blocked and the PPPoE or DHCP frames passing;
+  - PPPoE on a bench;
+  - LuCI's watchcat page.

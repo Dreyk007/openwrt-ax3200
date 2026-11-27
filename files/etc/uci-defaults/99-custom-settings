@@ -149,6 +149,38 @@ if [ -f /etc/config/wireless ] && uci -q show wireless | grep -q '=wifi-device$'
 	uci -q commit ax3200
 fi
 
+# watchcat, once per configuration: restart wan when none of three anycast addresses of different
+# operators (by IP, so that DNS does not matter) has answered for 4 minutes, instead of the package
+# default, a reboot after 6 hours without a reply from 8.8.8.8 alone. A PPPoE session can stay up
+# without IP traffic until wan is restarted; a reboot does not end an ISP outage and cuts off the LAN.
+# '@wan' pings through the device of wan as watchcat finds it when it starts (pppoe-wan with PPPoE,
+# wan with DHCP, the default route while wan is down) and restarts the interface wan; the device
+# 'wan' would ping past a PPPoE session. Only while /etc/config/watchcat equals the package default,
+# so that the user's own setting stays. Left for a later flash while there is no interface wan or an
+# L2TP or PPTP interface exists: such a tunnel usually runs over a DHCP wan that does not reach the
+# internet by itself, so pings through wan would fail.
+if [ -x /etc/init.d/watchcat ] && [ "$(uci -q get ax3200.defaults.watchcat)" != "1" ] && \
+   [ "$(uci -q get network.wan)" = "interface" ] && \
+   ! uci -q show network | grep -qE "^network\.[^.]+\.proto='(l2tp|pptp)'$"; then
+	watchcat_default="$(uci -q -c /rom/etc/config show watchcat)"
+	if [ -n "$watchcat_default" ] && [ "$(uci -q show watchcat)" = "$watchcat_default" ]; then
+		while uci -q delete watchcat.@watchcat[0]; do :; done
+		uci add watchcat watchcat >/dev/null
+		uci set watchcat.@watchcat[0].mode='restart_iface'
+		uci set watchcat.@watchcat[0].interface='@wan'
+		uci set watchcat.@watchcat[0].period='4m'
+		uci set watchcat.@watchcat[0].pingperiod='1m'
+		for host in 1.1.1.1 8.8.8.8 9.9.9.9; do
+			uci add_list watchcat.@watchcat[0].pinghosts="$host"
+		done
+		uci -q commit watchcat
+	fi
+	touch /etc/config/ax3200
+	uci set ax3200.defaults='defaults'
+	uci set ax3200.defaults.watchcat='1'
+	uci -q commit ax3200
+fi
+
 [ "$(uci -q get ax3200.defaults.applied)" = "1" ] && exit 0
 
 # Footstrap as the default LuCI theme instead of the stock Bootstrap

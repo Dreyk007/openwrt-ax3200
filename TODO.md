@@ -422,43 +422,37 @@ to the table there.
   - **The change:** show it disabled as "Keep my packages (0)", with a tooltip saying that there is
     nothing to keep. With packages it stays as it is: checked, with the count. The confirmation
     dialog and `upgrade()` keep sending `packages` only when the count is above 0.
-- **watchcat defaults: restart `wan` instead of a reboot after 6 hours.**
-  - **Now.** The image ships watchcat enabled (`/etc/rc.d/S97watchcat`) with the package default:
-    `ping_reboot`, `8.8.8.8`, `period 6h`. The router only reboots after six hours without a reply.
-  - **Why change it.** In the 4PDA report on r14 the PPPoE session stayed up with no IP traffic
-    for up to 56 minutes, until the user restarted `wan`. On the PPPoE bench the router recovered
-    by itself once the traffic came back, but a real ISP may not resume it
-    ([RESEARCH.md section 15](RESEARCH.md#15-pppoe-through-the-router-lab)).
-  - **One host is fragile.** If `8.8.8.8` alone stops answering for six hours, for example
-    because an ISP or a route drops it, the router reboots although the internet works. The same
-    user had drops once or twice a day; after replacing `8.8.8.8` with `77.88.8.8` and `1.1.1.1`
-    they saw none "so far" (2026-11-23). `watchcat.sh` counts the check as passed when any host
-    answers.
-  - **The change.**
-    - A `restart_iface` section for `wan`: restart it after 3–5 minutes without a reply from
-      any of three addresses of different operators, by IP so that DNS does not matter:
-      `1.1.1.1` (Cloudflare), `8.8.8.8` (Google) and `9.9.9.9` (Quad9, a non-profit; all three
-      are anycast and answer ping). No regional resolver such as Yandex's: it is blocked in some
-      places.
-    - `interface '@wan'`, the logical interface, and `reset_failure_timer '1'`.
-      - `watchcat.sh` pings through the device it resolves the interface to. The WAN port of
-        this router is the device `wan`, so `interface 'wan'` sends the pings with `-I wan`. On
-        PPPoE that device has no route, every ping fails, and `wan` is restarted every period.
-      - `@wan` pings through the L3 device (`pppoe-wan` on PPPoE, `wan` on DHCP) and restarts
-        `wan`. If that device does not exist yet, for example at boot before PPPoE is up, it
-        pings through the default route.
-      - LuCI's watchcat page lists `@wan` too: its device field (`widgets.DeviceSelect`) shows
-        the network aliases. Picking the device `pppoe-wan` there instead works only while the
-        session is up when watchcat starts.
-    - Keep or drop the 6 h reboot: decide after the test.
-    - Set it in `99-custom-settings` with its own `ax3200.defaults` flag, and only when
-      `/etc/config/watchcat` still equals the package default, so that a user's own setting stays.
+- **watchcat defaults: test on the router before r17** (`99-custom-settings`,
+  `ax3200.defaults.watchcat`).
+  - **Done.** While `/etc/config/watchcat` equals the package default (`ping_reboot`, `8.8.8.8`,
+    `period 6h`), it is replaced by one `restart_iface` section: `interface '@wan'`,
+    `period '4m'`, `pingperiod '1m'`, `1.1.1.1`, `8.8.8.8`, `9.9.9.9`. The 6 h reboot is
+    dropped ([RESEARCH.md section 17](RESEARCH.md#17-watchcat-restart-wan-instead-of-a-reboot)).
+    Not applied while there is no `wan` or an L2TP or PPTP interface exists.
+  - **Why `@wan`.**
+    - `watchcat.sh` pings through the device it resolves the interface to. The WAN port of
+      this router is the device `wan`, so `interface 'wan'` sends the pings with `-I wan`. On
+      PPPoE that device has no route, every ping fails, and `wan` is restarted every period.
+    - `@wan` pings through the L3 device (`pppoe-wan` on PPPoE, `wan` on DHCP) and restarts
+      `wan`. If that device does not exist yet, for example at boot before PPPoE is up, it
+      pings through the default route.
+    - LuCI's watchcat page lists `@wan` too: its device field (`widgets.DeviceSelect`) shows
+      the network aliases. Picking the device `pppoe-wan` there instead works only while the
+      session is up when watchcat starts.
   - **To test on the router:**
     - block the WAN's IP traffic but not the PPPoE or DHCP frames: `wan` must be restarted
       once per period and come back with the traffic;
     - during a long ISP outage the restarts must not pile up or reboot the router;
     - the DHCP WAN of the owner, and PPPoE on a bench if one is up again;
-    - LuCI's watchcat page shows the new section.
+    - LuCI's watchcat page shows the new section;
+    - if a stall shows up that only a reboot ends, add a `ping_reboot` section with a long
+      period next to it.
+  - **Known limit.** `watchcat.sh` resolves `@wan` to a device once, when it starts. After a
+    change of the WAN between DHCP and PPPoE without a reboot it keeps pinging through the old
+    device, and `wan` is restarted every 4–5 minutes until watchcat restarts. An L2TP or PPTP
+    tunnel set up later over a DHCP `wan` has the same effect for good, also after a reboot,
+    until the watchcat interface is set to the tunnel's. A fix of the first would resolve the
+    device before each check (watchcat upstream).
 - **DoH: review and rework the `https-dns-proxy` defaults.**
   - **Now.** The image keeps the package's two proxies, Cloudflare (`127.0.0.1#5053`) and Google
     (`#5054`), and dnsmasq asks only them (`noresolv`). When both are unreachable, no name
