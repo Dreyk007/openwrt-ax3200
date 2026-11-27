@@ -99,9 +99,17 @@ function status() {
 	};
 }
 
-function check() {
+// max_age: no new check while the last one succeeded at most this many seconds ago; the age is
+// taken on the router's clock, which status.checked comes from
+function check(max_age) {
 	if (running(CHECKING))
 		return { result: 'busy' };
+	if (max_age > 0) {
+		const st = read_json(DIR + '/status.json');
+		const age = st ? time() - st.checked : -1;
+		if (st && !st.error && age >= 0 && age <= max_age)
+			return { result: 'fresh' };
+	}
 	system('mkdir -p ' + DIR + ' && touch ' + CHECKING);
 	background('/usr/libexec/fwupdate check; rm -f ' + CHECKING);
 	return { result: 'started' };
@@ -175,7 +183,10 @@ function packages_command(cmd) {
 
 const methods = {
 	status: { call: () => status() },
-	check: { call: () => check() },
+	check: {
+		args: { max_age: 0 },
+		call: (req) => check(req.args.max_age)
+	},
 	download: { call: () => download() },
 	discard: { call: () => discard() },
 	upgrade: {

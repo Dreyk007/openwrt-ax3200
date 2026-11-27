@@ -280,6 +280,8 @@ function download_error(dl) {
 	case 'manual': return tr('This release has to be installed manually.', 'Эту версию нужно установить вручную.');
 	case 'stalled': return tr('The download stopped. Try again.', 'Загрузка прервалась. Попробуйте ещё раз.');
 	case 'no_release': return tr('Check for updates first.', 'Сначала проверьте наличие обновлений.');
+	case 'changed': return tr('The release information changed after the check. Run the command again.', 'После проверки сведения о версии изменились. Запустите команду ещё раз.');
+	case 'release': return tr('The download failed: the release information could not be read.', 'Загрузка не удалась: не удалось прочитать сведения о версии.');
 	default: return (dl && dl.error) || tr('Unknown error', 'Неизвестная ошибка');
 	}
 }

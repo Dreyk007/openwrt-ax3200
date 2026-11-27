@@ -40,6 +40,9 @@ msgstr "Сначала проверьте наличие обновлений."
 msgid "Check now"
 msgstr "Проверить сейчас"
 
+msgid "Checking for updates…"
+msgstr "Проверяем наличие обновлений…"
+
 msgid "Checking the connection to the package repositories…"
 msgstr "Проверяем связь с репозиториями пакетов…"
 
@@ -202,6 +205,9 @@ msgstr "Загрузка не удалась: GitHub вернул ошибку."
 msgid "The download failed: no connection to GitHub."
 msgstr "Загрузка не удалась: нет связи с GitHub."
 
+msgid "The download failed: the release information could not be read."
+msgstr "Загрузка не удалась: не удалось прочитать сведения о версии."
+
 msgid "The download stopped. Try again."
 msgstr "Загрузка прервалась. Попробуйте ещё раз."
 
@@ -216,6 +222,9 @@ msgstr "Следующая — примерно в %s."
 
 msgid "The packages changed these settings files: %s. Their earlier versions are in %s."
 msgstr "Пакеты изменили файлы настроек: %s. Прежние версии лежат в %s."
+
+msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
+msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Обновить сейчас» ещё раз."
 
 msgid "The router does not accept this firmware file."
 msgstr "Роутер не принимает этот файл прошивки."

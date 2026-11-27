@@ -7,7 +7,7 @@
 'require dom';
 
 const callStatus = rpc.declare({ object: 'luci.fwupdate', method: 'status' });
-const callCheck = rpc.declare({ object: 'luci.fwupdate', method: 'check' });
+const callCheck = rpc.declare({ object: 'luci.fwupdate', method: 'check', params: [ 'max_age' ] });
 const callDownload = rpc.declare({ object: 'luci.fwupdate', method: 'download' });
 const callUpgrade = rpc.declare({ object: 'luci.fwupdate', method: 'upgrade', params: [ 'keep', 'packages' ] });
 const callSkip = rpc.declare({ object: 'luci.fwupdate', method: 'skip', params: [ 'tag' ] });
@@ -24,6 +24,9 @@ function noteText(r) {
 		return '';
 	return ((document.documentElement.lang || '').indexOf('ru') == 0 && r.note.ru) ? r.note.ru : r.note.en;
 }
+
+/* the page checks again when it opens and the last successful check is older than this (seconds) */
+const CHECK_AGE = 3600;
 
 /* Bootstrap shows lists in sections without bullets */
 const LIST_STYLE = 'margin:0 0 0 1.4em; list-style:disc';
@@ -139,13 +142,18 @@ function downloadError(dl) {
 	case 'manual': return _('This release has to be installed manually.');
 	case 'stalled': return _('The download stopped. Try again.');
 	case 'no_release': return _('Check for updates first.');
+	case 'changed': return _('The release information changed after the last check. The page shows it now: look through it and click "Update now" again.');
+	case 'release': return _('The download failed: the release information could not be read.');
 	default: return dl.error || _('Unknown error');
 	}
 }
 
 return view.extend({
+	/* a check first, unless the last one is fresh: the status then already says that it runs */
 	load: function() {
-		return Promise.all([ callStatus(), L.resolveDefault(callPackages(), null) ]);
+		return L.resolveDefault(callCheck(CHECK_AGE), null).then(function() {
+			return Promise.all([ callStatus(), L.resolveDefault(callPackages(), null) ]);
+		});
 	},
 
 	render: function(data) {
@@ -273,6 +281,12 @@ return view.extend({
 	renderRelease: function() {
 		const d = this.data, st = d.status;
 		const node = this.node('fwupdate-release');
+
+		/* what the last check found may be outdated: no button until the check has ended */
+		if (d.checking) {
+			dom.content(node, [ E('h3', _('Updates')), E('p', { 'class': 'spinning' }, _('Checking for updates…')) ]);
+			return;
+		}
 
 		if (!st || !st.latest) {
 			dom.content(node, null);

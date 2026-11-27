@@ -4,7 +4,8 @@
 //   fwupdate check     read release.json of the latest GitHub release and write
 //                      /tmp/fwupdate/status.json: is there a newer release, what changed,
 //                      and how it may be installed (auto, reset, manual)
-//   fwupdate download  download the sysupgrade image of that release to /tmp/fwupdate,
+//   fwupdate download  read release.json again and stop if another release is the latest now;
+//                      otherwise download the sysupgrade image of that release to /tmp/fwupdate,
 //                      check its size and SHA256 and that sysupgrade accepts it
 //
 // Exit codes: 0 done, 2 no connection (worth trying again soon), 1 any other error.
@@ -164,7 +165,9 @@ function valid_release(rel, prefix) {
 		type(img.size) == 'int' && img.size > 0;
 }
 
-function check() {
+// tmp: the file release.json is fetched to, so that a check of download() does not share it
+// with one that runs at the same time
+function check(tmp) {
 	const custom = cursor().get('fwupdate', 'settings', 'url');
 	const st = { checked: time(), installed: installed() };
 	const repo = github(st.installed);
@@ -173,9 +176,10 @@ function check() {
 	const old = read_json(STATUS) || {};
 
 	mkdir(DIR);
-	const err = fetch(custom || repo + '/releases/latest/download/release.json', DIR + '/release.new', 30, 60);
-	const rel = err ? null : read_json(DIR + '/release.new');
-	unlink(DIR + '/release.new');
+	const file = DIR + '/' + (tmp || 'release.new');
+	const err = fetch(custom || repo + '/releases/latest/download/release.json', file, 30, 60);
+	const rel = err ? null : read_json(file);
+	unlink(file);
 
 	if (err || !valid_release(rel, prefix)) {
 		// keep what the last successful check found
@@ -256,10 +260,36 @@ function download() {
 	if (st.method == 'manual')
 		return fail('manual');
 
-	const img = st.latest.sysupgrade;
 	dl.tag = st.latest.tag;
-	dl.size = img.size;
+	dl.size = st.latest.sysupgrade.size;
 	unlink(IMAGE);
+	// the page shows the download from here on, also while release.json is read again
+	dl.state = 'downloading';
+	write_json(DOWNLOAD, dl);
+	dl.state = 'error';
+
+	// Install what the page showed: when another release is the latest now, or the same release
+	// with another upgrade method, the new status shows it and the download waits for another
+	// click (ax3200-update.sh only installs keeping the settings, so it must not go on when a
+	// release turned "reset"). The same release may come with another image, so its new status
+	// counts.
+	if (check('release.dl') != 0) {
+		const e = (read_json(STATUS) || {}).error || 'invalid';
+		return fail((e == 'network') ? 'network' : (e == 'invalid') ? 'release' : 'http',
+			'release.json: ' + e + ((e == 'invalid') ? '' : ': ' + fetch_detail));
+	}
+	const cur = read_json(STATUS);
+	if (!cur || !cur.latest)
+		return fail('release');
+	if (cur.latest.tag != dl.tag)
+		return fail('changed', dl.tag + ' -> ' + cur.latest.tag);
+	if (cur.method == 'manual')
+		return fail('manual');
+	if (cur.method != st.method)
+		return fail('changed', 'upgrade ' + st.method + ' -> ' + cur.method);
+
+	const img = cur.latest.sysupgrade;
+	dl.size = img.size;
 
 	if (free_kb(DIR) < img.size / 1024 + SPARE_KB)
 		return fail('space');

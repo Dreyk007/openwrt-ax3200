@@ -37,6 +37,9 @@ msgstr ""
 msgid "Check now"
 msgstr ""
 
+msgid "Checking for updates…"
+msgstr ""
+
 msgid "Checking the connection to the package repositories…"
 msgstr ""
 
@@ -199,6 +202,9 @@ msgstr ""
 msgid "The download failed: no connection to GitHub."
 msgstr ""
 
+msgid "The download failed: the release information could not be read."
+msgstr ""
+
 msgid "The download stopped. Try again."
 msgstr ""
 
@@ -212,6 +218,9 @@ msgid "The next one at about %s."
 msgstr ""
 
 msgid "The packages changed these settings files: %s. Their earlier versions are in %s."
+msgstr ""
+
+msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr ""
 
 msgid "The router does not accept this firmware file."

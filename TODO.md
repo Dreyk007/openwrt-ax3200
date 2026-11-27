@@ -398,23 +398,23 @@ to the table there.
 
 ## Next releases
 
-- **Update page: a fresh check before an update (`luci-app-fwupdate`).**
-  - **The problem.** The page shows the result of the last check and does not check when it
-    opens. "Update now" downloads `st.latest` from `status.json`, however old that check is.
-    - **Seen on 2026-11-23.** A local r16 candidate had last checked before r16 was published, so
-      r15 was the latest. The interval was monthly. The first click installed r15; only r15's
-      check after its boot found r16.
-    - **On release builds.** Only newer releases are offered, but after two releases the button
-      can install the older of them.
-  - **The change:**
-    - **On load,** `fwupdate.js` runs a check when `status.checked` is more than an hour old, and
-      shows "checking…" until it ends.
-    - **Before the download,** `download()` in `usr/libexec/fwupdate` reads `release.json` again.
-      If its tag differs from `st.latest.tag`, it writes the new status and stops with its own
-      error. The page then shows the new release and asks for another click, so what gets
-      installed is what the page showed.
-  - New strings go into `po/`. Test with a test server (`fwupdate.settings.url`) that changes its
-    `release.json` between the page load and the click.
+- **Update page: test the fresh check in LuCI before r17 (`luci-app-fwupdate`).**
+  - **Done.** When the page opens, it asks for a check unless the last successful one is at
+    most an hour old (`check` with `max_age`, on the router's clock), and shows "Checking for
+    updates…" instead of the release until the check ends. `download()` reads `release.json`
+    again first: if another tag is the latest or the upgrade method changed, it writes the new
+    status and stops with `changed`, and the page shows the new release. The same tag with
+    another image is taken from the new `release.json`. Tested on the router with a test server,
+    without LuCI.
+  - **To test in LuCI**, with a test server (`fwupdate.settings.url`) that changes its
+    `release.json` between the page load and the click: both themes, the page opened with a
+    status older than an hour, the messages of `changed` and of an unreadable `release.json`,
+    the Russian texts. Also `ax3200-update.sh` from r9 ([UPGRADING.md](UPGRADING.md) 3.6,
+    item 21).
+  - **Left as it was.** An image that is already downloaded (`download.json` ready) is offered
+    for installing without another check, e.g. on a page left open for hours (a check on load
+    that finds another release deletes it); a release published between the download and the
+    click on "Install" is not seen.
 - **Update page: "Keep my packages" always visible (`luci-app-fwupdate`).**
   - **Now:** `renderRelease()` in `fwupdate.js` hides the checkbox when `packageCount()` is 0,
     i.e. when the user added and removed no packages. Users who have not installed anything yet do
