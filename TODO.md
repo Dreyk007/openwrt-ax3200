@@ -422,6 +422,66 @@ to the table there.
   - **The change:** show it disabled as "Keep my packages (0)", with a tooltip saying that there is
     nothing to keep. With packages it stays as it is: checked, with the count. The confirmation
     dialog and `upgrade()` keep sending `packages` only when the count is above 0.
+- **Updater: rollback, update channels, updates of the updater itself (`luci-app-fwupdate`).**
+  - **Rollback to an earlier release, keeping the settings and packages.**
+    - **Now:** `check` offers only releases later than the installed one (`later()` on the tag
+      key). The image and its checksum are only in the `release.json` of the latest release; an
+      older release has them in its own `release.json` (`/releases/download/<tag>/release.json`).
+    - **How far back:** r6–r9 have no update page, and r10–r14 cannot download from GitHub
+      (`uclient-fetch` stalls on its long header lines), so a router rolled back there needs
+      `ax3200-update.sh` to come forward again. The package restore runs in the target image
+      (`90-fwupdate-packages`), which has it from r11 on.
+    - **Settings:** OpenWrt does not test a sysupgrade to an older image with kept settings. A
+      rollback across a release whose `upgrade` is `reset` or `manual` must not keep them, as for
+      an update. The older image keeps what the newer releases' `ax3200.defaults.*` steps wrote
+      (watchcat, ACS presets): check that its packages read that.
+  - **Update channels, e.g. from 25.12 to 26.xx.** A separate task once the next OpenWrt series
+    is out.
+    - **First reorganise the project** to carry two branches at once (`xq-25.12` and the new
+      one): the workflow, release numbers, the README of each, and `ax3200-update.sh`, which is
+      served from `HEAD` ([UPGRADING.md](UPGRADING.md) 3.6, item 21).
+    - **Images in use cannot be changed.** They read `/releases/latest/download/release.json`,
+      and `tag_key()` ranks a `v26.x…` tag above every `v25.12.x` one. So the first 26.xx
+      release must not become GitHub's latest release, or every 25.12 router is offered it.
+      Alternatively, the `release.json` of the latest release keeps serving the 25.12 channel.
+    - **Switching:** the router stays on its series until the user picks another channel. A
+      change of series is installed with `upgrade` `manual` or `reset` where the settings do not
+      carry over.
+  - **Updating the updater without flashing the router.**
+    - **Now:** `fwupdate` and `fwupdate-packages` come with the image, so a fix reaches a router
+      only with the next image. `ax3200-update.sh` already runs both from the tag of the latest
+      release (raw GitHub).
+    - **Idea:** `check` loads the updater of the latest release (from its tag or as a release
+      asset) and runs it instead of the built-in one, which stays as the fallback when the loaded
+      one fails.
+    - **To solve:**
+      - **Trust.** The loaded code runs as root on every periodic check, without a click. Today
+        HTTPS to GitHub is the only check: the image is verified against the checksum in the same
+        `release.json`. Consider a signature against a key in the image.
+      - **Compatibility.** The loaded scripts run on every image that loads them, so the limits of
+        `ax3200-update.sh` apply: the ucode, its modules and the files back to the oldest such
+        image. The page and the rpcd plugin stay in the image, so the command line and the
+        status files keep their contract.
+      - **Scope.** Whether the rpcd plugin and the page (`fwupdate.js`) are loaded too, or only
+        the two scripts.
+- **Donation links.**
+  - **Repository.** `.github/FUNDING.yml` adds a *Sponsor* button to the repository page on
+    GitHub, read from the default branch.
+    - The file comes from OpenWrt and points to `https://openwrt.org/donate`.
+    - It takes several services (`github`, `ko_fi`, `liberapay` …) and up to four own links
+      (`custom`), so OpenWrt's link can stay next to ours.
+    - Changing it adds a row to [UPGRADING.md](UPGRADING.md) 1.2.
+  - **README**, both languages: a short section at the end, maybe one line in the summary at the
+    top.
+  - **LuCI:** the update page (`luci-app-fwupdate`) and *System → Operating mode*
+    (`luci-app-tuning`).
+    - One quiet line with the link, e.g. under the page description, not a notification or a
+      dialog.
+    - The new `_()` strings need Russian translations.
+    - A link written into the image changes only with the next image. Alternatively the page
+      could take it from `release.json`.
+  - **For the owner to decide:** the services, and which of them work for the users of the 4PDA
+    topic and for those elsewhere.
 - **watchcat defaults: test on the router before r17** (`99-custom-settings`,
   `ax3200.defaults.watchcat`).
   - **Done.** While `/etc/config/watchcat` equals the package default (`ping_reboot`, `8.8.8.8`,
