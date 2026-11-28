@@ -13,15 +13,29 @@ to the table there.
 
 - **https-dns-proxy: the update to upstream HEAD** (`0003`, item below). The package is developed
   in [mossdef-org/https-dns-proxy](https://github.com/mossdef-org/https-dns-proxy) (Stan Grishin),
-  which goes into openwrt/packages. Propose it there, then the backport to 25.12. The `0002` fix is
-  already submitted (item below).
-- **openwrt/openwrt `[25.12]`: netifd 2026-10-28 or newer.** With it pppd sends Terminate-Request
-  and PADT on a sysupgrade (our `0001`–`0006`). Main already has it.
+  which goes into openwrt/packages. Submitted on 2026-11-28:
+  - the daemon: [mossdef-org/https_dns_proxy#1](https://github.com/mossdef-org/https_dns_proxy/pull/1)
+    merges aarond10 `e83e0b6118` into `wan-flap-sigusr1`, the branch the package builds; the package
+    bump follows once it is merged, unless Stan Grishin bumps it himself;
+  - the init script: [mossdef-org/https-dns-proxy#14](https://github.com/mossdef-org/https-dns-proxy/pull/14)
+    removes the listeners of deleted instances from dnsmasq on reload (not carried in this build;
+    `99-custom-settings` stops and starts the service when it changes the instances).
+  The `0002` fix is already submitted (item below).
+- **openwrt/openwrt `[25.12]`: netifd with the shutdown fixes.** With them pppd sends
+  Terminate-Request and PADT on a sysupgrade (our `0001`–`0006`). Main already has them. The six
+  commits are proposed for netifd's `openwrt-25.12` branch in
+  [openwrt/netifd#116](https://github.com/openwrt/netifd/pull/116); the package update follows
+  once the branch has them, unless Felix Fietkau updates it himself.
 - **openwrt/openwrt: kernel `981`** (`e7b01bc0202a`, a fix for OpenWrt's own lockless patch
-  `623`). Submit it to `[25.12]`, and to main if main still carries `623` without the fix.
-- **openwrt/openwrt: `ppp6-up`** adds no `<iface>_6` next to a configured DHCPv6 interface on the
-  same link (GitHub issue #1, [RESEARCH.md section 15](RESEARCH.md#15-pppoe-through-the-router-lab)).
-  Main first, then `[25.12]`.
+  `623`): submitted to `[25.12]` as [openwrt/openwrt#26994](https://github.com/openwrt/openwrt/pull/26994).
+  Main does not need it (Linux 6.18 gets it with 6.18.65). Drop `981` once 25.12 has it.
+- **openwrt/openwrt: no `<iface>_6` next to a configured DHCPv6 interface** on the same link
+  (GitHub issue #1, [RESEARCH.md section 15](RESEARCH.md#15-pppoe-through-the-router-lab)):
+  submitted for main as [openwrt/openwrt#26998](https://github.com/openwrt/openwrt/pull/26998)
+  (the loop of openwrt/openwrt#21422 and openwrt/netifd#72); the `[25.12]` cherry-pick follows
+  the merge. Main runs pppd in ujail as `ppp`, which cannot read `/etc/config/network`, so the
+  upstream version checks in `ppp.sh` (`ppp_generic_setup()`, as root) instead of in our
+  `ppp6-up`. Replace ours with it once 25.12 has it.
 - **To check before proposing:** whether OpenWrt main or 6.12 stable already has the ppp/pppoe
   fixes `979`, `980`, `982`, `983`, and the merged PPPoE GRO of `984` in place of the pending `650`.
 - **bridger:** optionally "bridger: update to Git HEAD (2026-10-27)" (below).
@@ -29,7 +43,9 @@ to the table there.
   transfer because `uloop_run()` catches `SIGTERM` via `uloop_handle_sigint()` and returns the
   signal number, while `uclient-fetch.c:953` ignores `uloop_run()`'s return value and leaves
   `error_ret` at `0` (`uclient-fetch.c:979` in `openwrt/uclient` master), so a caller cannot tell a
-  killed transfer from a finished one.
+  killed transfer from a finished one. Submitted as
+  [openwrt/uclient#23](https://github.com/openwrt/uclient/pull/23) (2026-11-28): after the cleanup,
+  re-raise the signal, as BusyBox `wget` dies by it. `fwupdate` keeps its own deadline either way.
 
 ## When upstream merges
 
@@ -111,7 +127,7 @@ to the table there.
     - Dropping in the output hook instead returns an error to `sendto()` at once and does not
       trigger the loop, not even with the old binary.
   - **The PR to openwrt/packages:** the update first, then the `0002` fix with `PKG_RELEASE` 2.
-  - **Drop** `0003` once the feed pins `63c49b4` or newer.
+  - **Drop** `0003` once the feed pins `63c49b4` or newer (mossdef-org/https_dns_proxy#1 and the package bump after it).
   - **Upgrade without a reboot.** The init script maps `restart` to `reload`, and procd keeps
     instances whose command line did not change. So `apk upgrade` leaves the old binary running
     until `stop` and `start` or a reboot.
@@ -120,17 +136,21 @@ to the table there.
   ended pppd with SIGKILL, before its Terminate-Request and PADT (lab: no PADT with r15's netifd,
   Terminate-Request and PADT with the patches, [RESEARCH.md section 15](RESEARCH.md#15-pppoe-through-the-router-lab)).
   OpenWrt main has the fix with netifd 2026-10-28. Drop the patches once 25.12's netifd contains
-  `2922ee8232`; propose that netifd update for 25.12 meanwhile.
+  `2922ee8232` or its backport ([openwrt/netifd#116](https://github.com/openwrt/netifd/pull/116)).
 - **bridger version.** The build has `4b63ed4` (2026-10-27), OpenWrt main has `2a2d126`. Do not go back
   when OpenWrt updates the package. Optionally submit "bridger: update to Git HEAD (2026-10-27)" to
   OpenWrt.
 - **`0345` (`package/kernel/mt76/patches/0345-wifi-mt76-reorder-RX-frames-when-WED-does-not-handle-RX.patch`) for `linux-wireless` (`mt76`).**
-  Owner sends it upstream: `mt76_rx_poll_complete()` checks only `mtk_wed_device_active()` before
+  Sent to linux-wireless on 2026-11-28 as `[PATCH mt76] wifi: mt76: reorder RX frames when WED does
+  not handle RX` (Message-ID `20261128115048.84165-1-dreyksmail@gmail.com`, against Felix
+  Fietkau's kernel tree, `Fixes: 4f831d18d12d`): `mt76_rx_poll_complete()` checks only `mtk_wed_device_active()` before
   skipping `mt76_rx_aggr_reorder()`, so checking `mtk_wed_get_rx_capa()` as well restores RX
   reordering on MT7622 + MT7915 when `mt7915e wed_enable=1` (WED v1, TX offload only), without
   changing MT7986 (WED v2 with WO) or MT7988/MT7996 (WED v3 with HWRRO). Note that only MT7622 with
-  `wed_enable` hits this (OpenWrt leaves `wed_enable` off by default). Drop `0345` once upstream
-  `mt76` carries it.
+  `wed_enable` hits this (OpenWrt leaves `wed_enable` off by default). **Accepted on 2026-11-28**
+  into Felix Fietkau's `mt76` branch (github.com/nbd168/wireless `e65c6a4e5b1e`, unchanged). Drop
+  `0345` once 25.12's mt76 carries it: 25.12 gets mt76 fixes through Linux stable cherry-picks
+  (6.18.55 on 2026-10-07) or a Git HEAD update (last on 2026-03-19).
   - **Before sending:** with `0345`, a station that uploads at 800 Mbit/s and scans in the
     background gets ~100 ms stalls of its own TID about every 2–3 s, against every ~11 s without
     `0345`; at 400 Mbit/s practically none
