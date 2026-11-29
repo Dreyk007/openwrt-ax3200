@@ -503,7 +503,7 @@ to the table there.
       could take it from `release.json`.
   - **For the owner to decide:** the services, and which of them work for the users of the 4PDA
     topic and for those elsewhere.
-- **watchcat defaults: test on the router before r17** (`99-custom-settings`,
+- **watchcat defaults: what is left before r17** (`99-custom-settings`,
   `ax3200.defaults.watchcat`).
   - **Done.** While `/etc/config/watchcat` equals the package default (`ping_reboot`, `8.8.8.8`,
     `period 6h`), it is replaced by one `restart_iface` section: `interface '@wan'`,
@@ -520,20 +520,25 @@ to the table there.
     - LuCI's watchcat page lists `@wan` too: its device field (`widgets.DeviceSelect`) shows
       the network aliases. Picking the device `pppoe-wan` there instead works only while the
       session is up when watchcat starts.
-  - **To test on the router:**
-    - block the WAN's IP traffic but not the PPPoE or DHCP frames: `wan` must be restarted
-      once per period and come back with the traffic;
-    - during a long ISP outage the restarts must not pile up or reboot the router;
-    - the DHCP WAN of the owner, and PPPoE on a bench if one is up again;
-    - LuCI's watchcat page shows the new section;
-    - if a stall shows up that only a reboot ends, add a `ping_reboot` section with a long
-      period next to it.
+  - **Tested in QEMU (2026-11-29)** ([section 17](RESEARCH.md#17-watchcat-restart-wan-instead-of-a-reboot)):
+    with the WAN's IP traffic cut and the link up, `wan` was restarted 3.5–4.5 minutes after
+    the cut and then every 4 minutes (14 restarts in 58 minutes of a DHCP outage,
+    10 in 43 minutes of a PPPoE one), each `wan` down → up in 3 s; no reboot, one
+    watchcat process, flat memory. On PPPoE the session came back after every restart although
+    LCP kept the old one up through the cut; after the cut the pings passed again within one
+    check and no restart followed; the DHCP lease renewed all through the cut. The block cases
+    (a)–(e) hold as well.
+  - **Still open:**
+    - the owner's DHCP WAN and a real PPPoE line;
+    - LuCI's watchcat page in a browser: the code lists `@wan` among the network aliases and
+      keeps it when saved unchanged, but nobody has looked at the page.
   - **Known limit.** `watchcat.sh` resolves `@wan` to a device once, when it starts. After a
     change of the WAN between DHCP and PPPoE without a reboot it keeps pinging through the old
-    device, and `wan` is restarted every 4–5 minutes until watchcat restarts. An L2TP or PPTP
-    tunnel set up later over a DHCP `wan` has the same effect for good, also after a reboot,
-    until the watchcat interface is set to the tunnel's. A fix of the first would resolve the
-    device before each check (watchcat upstream).
+    device, and `wan` is restarted every 4–5 minutes until watchcat restarts (confirmed in
+    QEMU: after a DHCP→PPPoE switch `wan` was restarted every 4 minutes until watchcat was
+    restarted). An L2TP or PPTP tunnel set up later over a DHCP `wan` has the same effect for
+    good, also after a reboot, until the watchcat interface is set to the tunnel's. A fix of
+    the first would resolve the device before each check (watchcat upstream).
 - **DoH: remaining default questions.** The unfiltered Quad9/AdGuard backups and their 20–30 s
   failover window are measured in [RESEARCH.md section 18](RESEARCH.md#18-doh-backups-unfiltered-quad9-and-adguard).
   Still open: the ISP's DNS as a last resort (it may answer with a stub for blocked sites, which

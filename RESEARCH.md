@@ -662,15 +662,38 @@ Bulk traffic does not suffer. Many new UDP flows, as with torrents, multiply the
 - `reset_failure_timer` changes nothing measurable here. Its default 0 counts the next period from the start of the restart, `1` from its end, and `ifup` returns at once.
 - `@wan` is resolved once, when watchcat starts. After switching the WAN between DHCP and PPPoE without a reboot, watchcat keeps pinging through the old device until it restarts.
 
+**QEMU bench** (2026-11-29): OpenWrt 25.12.6 x86-64 (`generic-ext4-combined`, sha256 checked) under QEMU/KVM (2 CPUs, 1 GB) in a container on the build PC, with `watchcat` 1-r25 and `luci-app-watchcat` 26.331.75246~a3a5e96 from the 25.12 feed (the image has watchcat 1-r25 built in). The watchcat block of `99-custom-settings` ran verbatim except that `uci -c /rom/etc/config` pointed at a copy of the fresh feed package config (a feed package has no `/rom`); then `/etc/init.d/watchcat restart`. WAN `eth1` on a tap; the ISP is a container:
+- DHCP: `dnsmasq --port=0`, `100.64.10.0/24`, 2-minute leases, no DNS;
+- PPPoE: rp-pppoe `pppoe-server` with Debian testing's pppd, PAP `testuser`, local `100.64.20.1`, pool `100.64.20.100+`, `ms-dns 1.1.1.1`;
+- NAT (`nft` masquerade) to the container's uplink, so `1.1.1.1`, `8.8.8.8` and `9.9.9.9` answer for real.
+
+The VM's PPPoE client is the feed's pppd 2.5.2 (the image has 2.5.5).
+
+The cut is `iifname "wantap" drop` plus `oifname "wantap" drop` in the container's `forward` chain (DHCP), or `iifname "ppp*"` and `oifname "ppp*"` (PPPoE): the WAN's IP traffic is blocked while DHCP (to the container itself), ARP, PPPoE discovery and LCP keep working. The LAN side is QEMU user networking; ssh to the VM is the control path. watchcat's log and netifd's events came from the VM's syslog, the cut from the container; a ping through the WAN device and the DHCP lease showed the recovery.
+
+| Bench test | Result |
+|---|---|
+| (a) block on the package default | replaced by `restart_iface`, `@wan`, `4m`, `1m`, the three hosts; marker `ax3200.defaults.watchcat=1` |
+| (b) block with a changed config, marker cleared | config untouched, marker set |
+| (c) block with no `network.wan` | config untouched, marker unset |
+| (d) block with an `l2tp` interface | config untouched, marker unset |
+| (e) block run again | no change |
+| 2. DHCP, no cut, 10 min | no `ifup` and no watchcat line, all three hosts answer; the lease renews each 60 s |
+| 3. DHCP, IP cut, 15 min | cut on 07:23:05, off 07:35:05; the last passing check at 07:22:08, the first failing one at 07:23:08; `ifup wan` at 07:26:38, 07:30:38 and 07:34:38, each `wan` down → up in 3 s (3 min 33 s after the cut, then every 4 min); DHCP renewals kept passing every 60 s during the cut (same lease, 2-minute lifetime) and each restart re-acquired it in 3 s; pings passed 6 s after the cut-off and no restart followed; no reboot |
+| 4. DHCP, IP cut, 60 min | cut on 07:38:15, off 08:36:15; 14 restarts from 07:42:38 to 08:34:39, 240–241 s apart (the first 4 min 23 s after the cut), each `wan` down → up in 3 s; one watchcat process, free memory 933–940 MB, uptime 1807 s → 5419 s (no reboot); all three probes PASS, no restart after the cut |
+| 5. PPPoE, no cut, 10 min | one session on `pppoe-wan` from 08:39:43, pings through it to all three hosts; no `ifup`, no watchcat line, no new session in 10 min |
+| 6. PPPoE, IP cut, 15 min | cut on 08:51:40, off 09:03:40; `ifup wan` at 08:55:46, 08:59:46 and 09:03:46 (240 s apart, the first 4 min 6 s after the cut); watchcat pings with `-I pppoe-wan` (seen in `ps`); each restart tore the session down and the server logged a new one (address .102, .103, .104), so the traffic returned; probes PASS, no reboot |
+| 7. PPPoE, IP cut, 45 min | cut on 09:06:40, off 09:49:40; 10 restarts from 09:10:47 to 09:46:47, 240 s apart; 15 PPPoE sessions in total up to the end of test 7, one `pppd` and no stale session then; probes PASS; one watchcat process, free memory 933–940 MB, uptime 7112 s → 9823 s (no reboot) |
+| 8. DHCP -> PPPoE without a reboot, 15 min | at 09:56:36 the ISP and at 09:56:42 the VM switched to PPPoE, no reboot; watchcat had resolved `@wan` to `eth1` at 09:52:39 and kept pinging through it: `ifup wan` at 10:00:10 and 10:04:10, 240 s apart, with the session up; `/etc/init.d/watchcat restart` at 10:06:42 resolved `pppoe-wan`, pings passed (9 ms) and no further restart followed — the known limit holds |
+
 **Decision:**
 - `99-custom-settings` sets watchcat once per configuration (`ax3200.defaults.watchcat`), and only while `uci show watchcat` equals that of `/rom/etc/config/watchcat`.
 - The new setting is one `restart_iface` section: `interface '@wan'`, `period '4m'`, `pingperiod '1m'`, and the hosts `1.1.1.1`, `8.8.8.8` and `9.9.9.9`. These are anycast resolvers of three operators, given by IP so that DNS does not matter. A regional resolver is left out: it is blocked in some places.
 - The 6 h reboot is dropped.
 - Configurations without `wan` (access points) and with an L2TP or PPTP interface keep the package default. Such a tunnel usually runs over a DHCP `wan` that does not reach the internet by itself, so pings through `wan` would fail and each restart would drop the tunnel.
-- Still to test on the router ([TODO.md](TODO.md)):
-  - an outage with the IP traffic blocked and the PPPoE or DHCP frames passing;
-  - PPPoE on a bench;
-  - LuCI's watchcat page.
+- Still open ([TODO.md](TODO.md)):
+  - a real ISP line: the owner's DHCP WAN and PPPoE;
+  - LuCI's watchcat page in a browser.
 
 ## 18. DoH backups: unfiltered Quad9 and AdGuard
 
