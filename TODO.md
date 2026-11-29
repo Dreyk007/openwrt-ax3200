@@ -534,40 +534,22 @@ to the table there.
     tunnel set up later over a DHCP `wan` has the same effect for good, also after a reboot,
     until the watchcat interface is set to the tunnel's. A fix of the first would resolve the
     device before each check (watchcat upstream).
-- **DoH: review and rework the `https-dns-proxy` defaults.**
-  - **Now.** The image keeps the package's two proxies, Cloudflare (`127.0.0.1#5053`) and Google
-    (`#5054`), and dnsmasq asks only them (`noresolv`). When both are unreachable, no name
-    resolves although the connection works.
-  - **Why.** Reports on 4PDA say that Google and Cloudflare become unreachable from time to time
-    on some ISPs. In one of them (2026-11-21) `8.8.8.8` gave no reply for over three hours while
-    the internet worked.
-  - **At least:** two more providers as backups, both in LuCI's provider list
-    (`/usr/share/https-dns-proxy/providers.json`):
-    - Quad9 without filtering: `https://dns10.quad9.net/dns-query`;
-    - AdGuard without filtering: `https://unfiltered.adguard-dns.com/dns-query`.
-
-    They need to be the unfiltered variants, like Cloudflare and Google here. dnsmasq does not ask
-    the same server every time, so a filtering one would block a name only some of the time.
-  - **To review:**
-    - **Failover.** How dnsmasq spreads queries over four servers, and how fast it leaves one that
-      stopped answering. A proxy that cannot reach its upstream does not answer at all. Measure
-      with one proxy's upstream cut off, as in the 2026-11-22 test.
-    - **Memory:** about 3.2 MB RSS per proxy (2026-11-26).
-    - **The ISP's DNS as a last resort.** It would keep names resolving when all DoH is down, but
-      it may answer with a stub for blocked sites, which zapret users avoid. Probably not by
-      default.
-    - **Zapret Manager**, which writes its own DoH setup.
-    - **The clock.** The "DoH with the clock behind" item in Deferred.
-  - **Removed instances stay in dnsmasq** (upstream bug).
-    - Saving fewer instances in LuCI only reloads the service, and the reload does not update
-      dnsmasq. On the owner's router, going from 4 to 2 instances on 2026-11-24 left
-      `127.0.0.1#5055` and `#5056` in the server list, where nothing listens, until the next stop.
-    - So the migration stops the service, changes the instances and starts it again.
-  - **Existing configurations.** Change them only while `/etc/config/https-dns-proxy` still has
-    the two default instances, under an own `ax3200.defaults` flag, so that a user's own or Zapret
-    Manager's setup stays.
-  - **Docs:** the DoH bullet of the README ("Cloudflare and Google out of the box"), in both
-    languages.
+- **DoH: remaining default questions.** The unfiltered Quad9/AdGuard backups and their 20–30 s
+  failover window are measured in [RESEARCH.md section 18](RESEARCH.md#18-doh-backups-unfiltered-quad9-and-adguard).
+  Still open: the ISP's DNS as a last resort (it may answer with a stub for blocked sites, which
+  zapret users avoid; probably not by default); the clock (the "DoH with the clock behind" item in
+  Deferred); Zapret Manager, which writes its own DoH setup and is preserved by the migration.
+  The upstream reload bug that leaves removed instances in dnsmasq still concerns a running
+  service; the one-time migration runs before the service starts.
+- **DoH: shorten the failover window.** Measured 2026-11-29 in
+  [RESEARCH.md section 18](RESEARCH.md#faster-failover). With the DoH servers cut, K1 lost 2–3
+  queries (a 20–30 s window), K2 lost four (24 s) in every configuration, and the glibc-like K3
+  lost none and answered in about 1 s. `fast-dns-retry` retries the same dead server
+  (`forward.c:483-487`), sent 10–14 queries to it instead of 5 in K1 and 25–26 instead of 14 in
+  K2, and did not shorten the window (K2 stayed at 24 s; K1 stayed in the same 20–30 s band).
+  Healthy cost was unchanged at 1.045 upstream queries per client query; behind a 1.2 s upstream
+  it rose to 2.330 with no latency gain. dnsmasq RSS stayed at about 1.2 MB. **Recommendation: do
+  not enable it.** The default change is for the reviewer and the owner.
 - **25.12.7 (Linux 6.12.113 or newer).** Merge the tag, not the branch: a newer kernel on 25.12.6
   stops the official kmods from loading. On 2026-10-31 `openwrt-25.12` merged into `xq-25.12`
   without conflicts.

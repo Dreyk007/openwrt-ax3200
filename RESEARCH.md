@@ -1,8 +1,8 @@
 # Research and Measurements
 
-The measurements behind the decisions of this build, taken in October 2026 on a Redmi AX6S running OpenWrt 25.12.6 (`xq-25.12`) with a real home configuration. Each section ends with the decision it led to.
+The measurements behind the decisions of this build. The router tests used a Redmi AX6S running OpenWrt 25.12.6 (`xq-25.12`) with a real home configuration, starting in October 2026; section 18 instead uses an isolated OpenWrt 25.12.6 x86-64 VM on the build PC in November 2026. Each section ends with the decision it led to.
 
-**Contents:** [Test setup](#test-setup) · [1. irqbalance](#1-irqbalance-vs-packet-steering) · [2. Official kmods](#2-official-kmod-compatibility) · [3. Traffic accounting](#3-traffic-accounting-with-hardware-offloading) · [4. Interface counters](#4-interface-counters-with-hardware-offloading) · [5. CPU governor](#5-cpu-frequency-governor) · [6. Latency](#6-latency-and-jitter) · [7. Kernel hardening](#7-cost-of-kernel-hardening) · [8. Extreme build](#8-extreme-build-experiment-dropped) · [9. WAN bufferbloat](#9-wan-bufferbloat-and-the-need-for-sqm) · [10. mt76 fixes](#10-wi-fi-driver-fixes-from-mt76-master) · [11. Wi-Fi ↔ LAN and bridger](#11-wi-fi--lan-throughput-and-bridger) · [12. Several clients, latency, WED](#12-several-wi-fi-clients-latency-and-wed) · [13. Operating modes](#13-packet-steering-mode-2-and-the-operating-modes) · [14. zapret](#14-zapret-and-flow-offloading) · [15. PPPoE](#15-pppoe-through-the-router-lab) · [16. From the A5 v4 build](#16-automatic-channel-selection-on-demand-l2tp-and-update-check-limits-from-the-a5-v4-build) · [17. watchcat](#17-watchcat-restart-wan-instead-of-a-reboot)
+**Contents:** [Test setup](#test-setup) · [1. irqbalance](#1-irqbalance-vs-packet-steering) · [2. Official kmods](#2-official-kmod-compatibility) · [3. Traffic accounting](#3-traffic-accounting-with-hardware-offloading) · [4. Interface counters](#4-interface-counters-with-hardware-offloading) · [5. CPU governor](#5-cpu-frequency-governor) · [6. Latency](#6-latency-and-jitter) · [7. Kernel hardening](#7-cost-of-kernel-hardening) · [8. Extreme build](#8-extreme-build-experiment-dropped) · [9. WAN bufferbloat](#9-wan-bufferbloat-and-the-need-for-sqm) · [10. mt76 fixes](#10-wi-fi-driver-fixes-from-mt76-master) · [11. Wi-Fi ↔ LAN and bridger](#11-wi-fi--lan-throughput-and-bridger) · [12. Several clients, latency, WED](#12-several-wi-fi-clients-latency-and-wed) · [13. Operating modes](#13-packet-steering-mode-2-and-the-operating-modes) · [14. zapret](#14-zapret-and-flow-offloading) · [15. PPPoE](#15-pppoe-through-the-router-lab) · [16. From the A5 v4 build](#16-automatic-channel-selection-on-demand-l2tp-and-update-check-limits-from-the-a5-v4-build) · [17. watchcat](#17-watchcat-restart-wan-instead-of-a-reboot) · [18. DoH backups](#18-doh-backups-unfiltered-quad9-and-adguard)
 
 ## Test setup
 
@@ -671,3 +671,258 @@ Bulk traffic does not suffer. Many new UDP flows, as with torrents, multiply the
   - an outage with the IP traffic blocked and the PPPoE or DHCP frames passing;
   - PPPoE on a bench;
   - LuCI's watchcat page.
+
+## 18. DoH backups: unfiltered Quad9 and AdGuard
+
+**Why:** the image asks only the DoH proxies (`noresolv`). Reports on 4PDA say Cloudflare and
+Google become unreachable from time to time on some ISPs while the internet still works
+(2026-11-21: `8.8.8.8` gave no reply for over three hours). With only the stock pair, such a cut
+stops name resolution for as long as it lasts. Two more unfiltered providers keep names resolving
+after a short failover delay. They must be unfiltered: dnsmasq does not always ask the same
+server, so a filtering resolver would block a name only some of the time.
+
+**Bench** (2026-11-29, isolated VM on the build PC): official OpenWrt 25.12.6 x86-64
+(`r33311-981c978eff`, kernel 6.12.112), QEMU/KVM with 2 CPUs and 1 GB RAM, user networking, no
+host-published ports. Feed packages: `https-dns-proxy 2026.05.06-r1`,
+`luci-app-https-dns-proxy 2026.05.06-r1`, `dnsmasq 2.93-r1`, `bind-dig 9.20.31-r1`,
+`nftables-json 1.1.6-r2`. Globals matched the fork: `dnsmasq_config_update='*'`,
+`force_dns='0'`, `notrack_dns='1'`, `conn_loss_time='30'`, `listen_addr='127.0.0.1'`, and
+dnsmasq `noresolv='1'`. Cloudflare and Google used 5053/5054; the added unfiltered Quad9
+(`https://dns10.quad9.net/dns-query`) and AdGuard
+(`https://unfiltered.adguard-dns.com/dns-query`) instances had no explicit `listen_port`, and the
+service assigned 5055/5056. Cuts dropped each provider's DoH host and bootstrap addresses, IPv4
+and IPv6, in an `inet` output chain; AdGuard was never cut. The router was inspected read-only
+only.
+
+**Method:** each setup ran 200 sequential unique `<random>.example.com` A queries to
+`127.0.0.1`, so the cache could not answer. Round 1 used `dig +time=10 +tries=1` for all seven
+setups; round 2 repeated setups 2, 3, 6 and 7 with `dig +time=2 +tries=3`. The providers returned
+authoritative `NOERROR/NODATA` with an SOA rather than the anticipated NXDOMAIN; these zero-answer
+negative replies counted as answers. `NO_RESPONSE` was charged 10000 ms in round 1 and 6000 ms in
+round 2. p90 is nearest-rank. A retry-run answer counted as first-try only when valid and reported
+in under 2000 ms. Before every setup the harness wrote the exact two- or four-server dnsmasq list
+and restarted dnsmasq, so an earlier setup or the feed init script's backup behaviour did not
+decide the first server.
+
+Round 1, `+time=10 +tries=1`:
+
+| Setup | Proxies | Cut | Answers | Median / p90 / max, all | Answered-only median / p90 / max |
+|---|---|---|---:|---:|---:|
+| 1 | 2 stock | none | 200/200 | 10 / 20 / 30 ms | 10 / 20 / 30 ms |
+| 2 | 2 stock | Google | 200/200 | 10 / 20 / 20 ms | 10 / 20 / 20 ms |
+| 3 | 2 stock | Google + Cloudflare | 0/200 | 10000 / 10000 / 10000 ms | — |
+| 4 | 4 new | none | 200/200 | 10 / 20 / 30 ms | 10 / 20 / 30 ms |
+| 5 | 4 new | Google | 200/200 | 10 / 20 / 30 ms | 10 / 20 / 30 ms |
+| 6 | 4 new | Google + Cloudflare | 198/200 | 10 / 20 / 10000 ms | 10 / 20 / 30 ms |
+| 7 | 4 new | all but AdGuard | 197/200 | 20 / 30 / 10000 ms | 20 / 30 / 40 ms |
+
+Round 2, `+time=2 +tries=3`:
+
+| Setup | Answers | First try | After retry | From query 5 | Median / p90 / max, all | Answered-only median / p90 / max |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 | 200/200 | 200 | 0 | 196/196 | 10 / 20 / 20 ms | 10 / 20 / 20 ms |
+| 3 | 0/200 | 0 | 0 | 0/196 | 6000 / 6000 / 6000 ms | — |
+| 6 | 196/200 | 196 | 0 | 196/196 | 10 / 20 / 6000 ms | 10 / 20 / 30 ms |
+| 7 | 196/200 | 196 | 0 | 196/196 | 30 / 30 / 6000 ms | 30 / 30 / 40 ms |
+
+First 20 post-cut query times, in milliseconds:
+
+```text
+Round 1, setup 6:  10000, 10000, 10, 10, 10, 10, 10, 10, 10, 20,
+                   10, 10, 10, 10, 30, 10, 10, 10, 10, 20
+
+Round 1, setup 7:  10000, 10000, 10000, 20, 20, 20, 20, 20, 20, 20,
+                   20, 20, 20, 20, 20, 20, 20, 30, 30, 20
+
+Round 2, setup 6:  6000, 6000, 6000, 6000, 20, 10, 10, 10, 10, 10,
+                   10, 10, 20, 20, 20, 10, 20, 20, 10, 10
+
+Round 2, setup 7:  6000, 6000, 6000, 6000, 30, 20, 20, 30, 30, 30,
+                   20, 20, 20, 30, 30, 30, 30, 20, 30, 20
+```
+
+Setup 3's first 20 values were all 10000 ms in round 1 and all 6000 ms in round 2. Without
+retries, setup 6 lost its first two queries (2 × 10 s) and setup 7 its first three (3 × 10 s).
+With retries, both lost their first four (4 × 6 s ≈ 24 s); no answer arrived after a retry. From
+query 5 onward, setups 5, 6 and 7 each answered 196/196 on the first try. The loss is therefore a
+roughly 20–30 s window, not a meaningful share of a longer run.
+
+**Cause of the window** (dnsmasq 2.93 release source and man page; `strict-order`, `all-servers`
+and `fast-dns-retry` were absent from the VM's generated dnsmasq config):
+
+- `src/config.h:31-34`: `TIMEOUT 10` drops UDP queries after 10 s; `FORWARD_TEST 50` tries all
+  servers every 50 queries; `FORWARD_TIME 20` does so every 20 s.
+- `man/dnsmasq.8:446-456`: by default dnsmasq "tries to favour servers that are known to be up"
+  and, with more than one upstream, "will send queries to just one server". `--strict-order` and
+  `--all-servers` change that, but both were off.
+- `src/forward.c:425-437`: in non-strict mode a new query starts at `master->last_server` unless
+  `forwardcount++ > FORWARD_TEST`, `difftime(now, master->forwardtime) > FORWARD_TIME`, or
+  `last_server == -1`; then it sets `forward->forwardall = 1`.
+- `src/forward.c:511-575`: `forwardall` resets `start` to the first server and sends the query to
+  successive servers instead of breaking after the first send.
+- `src/forward.c:1226-1229`: a received reply sets `last_server` unless it is REFUSED, which
+  clears it. A cut DoH proxy gives no reply at all, not REFUSED, so the dead local proxy remains
+  the favoured server until the periodic all-server test.
+- `src/forward.c:471-484`: a retry of an existing query from the original source can set
+  `forwardall` when not in strict-order mode and not a fast retry. No measured `dig` attempt was
+  rescued by that path; the observed loss matches the periodic test instead.
+
+Thus after Cloudflare and Google are cut, dnsmasq keeps sending new queries to the last working
+local proxy, which no longer answers. Once more than 20 s have passed, the next query is sent to
+all servers and a backup answers. The client deadlines turn that into the measured 2 × 10 s,
+3 × 10 s, or 4 × 6 s loss. `--fast-dns-retry` (`man/dnsmasq.8:109-118`) would make dnsmasq generate
+its own retries, default 1000 ms initial delay and 10000 ms window, with exponential backoff; it
+is not enabled here, and this VM's dnsmasq is compiled `no-DNSSEC`, so the DNSSEC auto-activation
+does not apply.
+
+**Recovery after setup 6:** lifting the cuts restored direct local-proxy answers in 50 ms
+(Cloudflare), 160 ms (Google), 210 ms (Quad9) and 290 ms (AdGuard). With fresh local-port counters,
+dnsmasq had queried all four ports by the first poll after 2560 ms (1 s polling resolution). A
+600-query recovery stream answered 600/600, median 10 ms, p90 20 ms, maximum 40 ms.
+
+**Memory**, RSS in kB:
+
+| Context | Cloudflare | Google | Quad9 | AdGuard |
+|---|---:|---:|---:|---:|
+| Router initial, round 1 | 3196 | 3248 | — | — |
+| Router final, round 2 | 3584 | 3548 | — | — |
+| VM setup 2 after Google cut | 3280 | 3532 | — | — |
+| VM setup 3 after both cuts | 2688 | 2684 | — | — |
+| VM four healthy, setup 4 | 3260 | 3260 | 3256 | 3256 |
+| VM setup 6 after two cuts | 3604 | 3604 | 3260 | 3256 |
+| VM setup 7 before three cuts | 3248 | 3264 | 3260 | 3256 |
+| VM setup 7 after three cuts, round 2 | 2720 | 2692 | 3532 | 3264 |
+| VM setup 7 after three cuts, round 1 | 2680 | 2712 | 2680 | 3264 |
+
+Four healthy proxies used about 3.26 MB each; two more proxies add about 6.5 MB RSS. Cut proxies
+varied between about 2.68 and 3.60 MB. Round-2 proxy PIDs stayed the same before and after their
+cuts, including the 20-minute setup 3.
+
+**Feed-version note:** the measured daemon was the feed's 2026.05.06-r1; the fork carries
+2026.10.19-r1. Patch `0003` changes the daemon, not the init script options. The feed init script
+still has the empty-backup bug fixed by fork patch `0002`; the per-setup reset removed that
+variable and supplied an exact dnsmasq list. Port numbering and dnsmasq-list update behaviour were
+therefore tested directly, but these numbers are not a direct test of the fork's newer daemon on
+the router.
+
+**Decision:** add unfiltered Quad9 and AdGuard as backups. They turn an outage of name resolution
+lasting as long as the Cloudflare/Google cut into an initial gap: about 1 s for a stub resolver that
+repeats a query from the same socket (glibc, see [Faster failover](#faster-failover)), and about
+20–30 s for a client that does not repeat or repeats from a new socket (`dig`), while normal
+operation is unchanged (setup 1 and 4 median 10 ms). The one-time migration changes only an
+untouched package-default configuration, accepts the current explicit-port and older no-port
+default formats, preserves changed setups, and was tested in the same VM: fresh defaults become
+four instances, a second run is a no-op, a changed instance is preserved with the marker set, and
+after service start UCI and running dnsmasq contain exactly `127.0.0.1#5053` through `#5056`. Do
+not add the ISP's DNS. Do not enable `--fast-dns-retry` yet; shortening the window is a separate
+measurement task in [TODO.md](TODO.md).
+
+### Faster failover
+
+**Clients and captures.** Three clients ran the same 60 uncached queries per cut run:
+
+- **K1:** `dig +time=10 +tries=1`, no retry.
+- **K2:** `dig +time=2 +tries=3`.
+- **K3:** a Python stub that sends the same DNS packet (same ID, same query, same UDP socket)
+  again after 1 s and 2 s and gives up after 6 s.
+
+Before every run the four proxies were restarted and checked on 5053–5056, dnsmasq was restarted
+with the exact four-server list, and a warm-up cut dropped Google, Quad9 and AdGuard. Two warm-up
+queries then left Cloudflare as `last_server`; the real cut made that server dead. This reproduced
+the section 18 condition without relying on which server happened to win the last all-server test.
+
+On `lo`, one K2 query produced three packets at 0, 2 and 4 s with ID 35043 and source ports
+60284, 42057 and 35516: the same ID but a new socket for every try. One K3 query produced two
+packets at 0 and 1 s with ID 20678 and source port 33389; the second try was answered after
+1016 ms, so the 2 s retry was not sent. dnsmasq matches a repeat by ID and source address/port
+(`src/forward.c:210-217`), so K2's tries are new queries while K3's are the same-source repeat
+that sets `forwardall` (`src/forward.c:482-484`). glibc 2.43 does the same as K3 within one
+`res_send` call: it loops over tries with the same query buffer (`resolv/res_send.c:346-377`,
+`926-931`), reuses the per-server socket unless it is closed or the `RES_SNGLKUPREOP` workaround
+triggers (`802-820`, `410-413`), sends the same buffer (`1111-1113`) and matches the reply by
+`hp->id` (`1213-1218`). The 1 s/2 s timing is K3's schedule, not a glibc default.
+
+**Window and losses.** First answered query after the cut / lost queries:
+
+| Config | Setup | K1 | K2 | K3 |
+|---|---|---|---|---|
+| A, no option | 6 | 30.095 s / 3 | 24.110 s / 4 | 1.024 s / 0 |
+| A, no option | 7 | 30.098 s / 3 | 24.155 s / 4 | 1.043 s / 0 |
+| B, `fast-dns-retry=1000,10000` | 6 | 30.095 s / 3 | 24.109 s / 4 | 1.023 s / 0 |
+| B, `fast-dns-retry=1000,10000` | 7 | 20.080 s / 2 | 24.128 s / 4 | 1.044 s / 0 |
+| C, `fast-dns-retry=500,5000` | 6 | 20.065 s / 2 | 24.110 s / 4 | 1.024 s / 0 |
+| C, `fast-dns-retry=500,5000` | 7 | 30.110 s / 3 | 24.130 s / 4 | 1.036 s / 0 |
+
+Every query after the first answered one was answered in all 18 runs. K1's 20–30 s window is the
+10 s client deadline counted around dnsmasq's >20 s periodic all-server test; it varies with the
+phase of that test and is not shortened by the option. K2 lost four queries (24 s) in every
+configuration. K3 lost none and answered after about 1 s, already much faster than K1/K2.
+
+**Healthy operation and cost.** 200 K1 queries, setup N (all four healthy):
+
+| Config | Median / p90 / max | Upstream queries per client query | dnsmasq RSS |
+|---|---:|---:|---:|
+| A | 10 / 20 / 40 ms | 1.045 | 1204 kB |
+| B | 10 / 20 / 50 ms | 1.045 | 1200 kB |
+| C | 10 / 20 / 20 ms | 1.045 | 1192 kB |
+
+The 1.045 is dnsmasq's own periodic all-server test (every 50 queries); fast retry did not fire
+at 10 ms answers. With `tc netem delay 1200ms` on `eth0`:
+
+| Config | Median / p90 / max | Upstream queries per client query | dnsmasq RSS |
+|---|---:|---:|---:|
+| A | 1210 / 1220 / 1230 ms | 1.165 | 1200 kB |
+| B | 1211 / 1221 / 1221 ms | 2.330 | 1200 kB |
+
+A's 1.165 is the longer run's periodic all-server tests; B's 2.330 is fast retry doubling the
+upstream queries on the slow path, with no latency gain (1211 vs 1210 ms).
+
+The cut counters show the same effect. Against setup 6, K1 sent 5 queries to the dead Cloudflare
+port in A, 14 in B and 10 in C; K2 sent 14, 25 and 26; K3 sent 3, 3 and 4. The option cannot
+fail over faster because `fast_retry()` calls `forward_query(..., fast_retry=1)`
+(`src/forward.c:628-671`, call at `661`), and the all-server branch is skipped for fast retries
+(`483-487`): each retry goes to `forward->sentto`, the same silent server. It adds traffic without
+changing `last_server`.
+
+**Memory.** dnsmasq RSS stayed between 1192 and 1208 kB across all cut and healthy runs, and at
+1200 kB in both delay runs; no measurable increase from fast retry.
+
+**Recommendation:** do not enable `--fast-dns-retry` for this failover case. It does not shorten
+a silent dead DoH server: K1 stays in the same 20–30 s band (the phase of the 20 s test), K2 loses
+four queries in every configuration, and the option adds queries to that server. A glibc-like
+client already recovers in about 1 s on its own retry and loses no query. On a 1.2 s upstream it
+roughly doubles the upstream queries without improving latency. Shortening K1/K2 would need a
+different mechanism. Any default change is for the reviewer and the owner.
+
+### After the upstream returns
+
+**Router test** (2026-11-29, Redmi AX6S on the build): the build's `https-dns-proxy` 2026.10.19
+was tested with one `inet ax_cfcut` table whose `output` hook dropped only the router's own
+traffic to Cloudflare's bootstrap and resolved DoH addresses (IPv4 and IPv6). The LAN's forwarded
+traffic was not touched. Four cycles of 2 minutes cut and 1 minute lift ran, followed by 5 minutes
+of observation; every probe went directly to 5053 or 5054 with a fresh name.
+
+- During the four cuts, all 16 probes to 5053 got no answer and all 16 probes to 5054 answered
+  (`NOERROR`). The drop counters reached 967 IPv4 and 1056 IPv6 packets, so the cut was effective.
+- On every lift, the first 5053 query, sent immediately after the drop rules were removed, answered
+  in 100–110 ms. The sampled recovery time was 0 s in all four cycles: no waiting for a reconnect
+  timer was visible.
+- During the 5-minute observation, all 10 probes to each port answered.
+- The PIDs stayed 25245 (Cloudflare) and 25246 (Google) before, during and after the test; procd
+  did not restart a proxy. RSS moved from 3228/3204 kB to 3236/3224 kB and the fd counts stayed
+  9/9. Both dnsmasq servers stayed in the list; no restart was used.
+- End state: `inet ax_cfcut` deleted, no task files in `/tmp`, `uci show https-dns-proxy` and
+  `uci show dhcp` identical to the saved copies, and both ports answered three baseline queries.
+
+**Comparison with the QEMU result:** the QEMU bench used the feed's 2026.05.06, whose Cloudflare
+proxy stopped answering after several cuts and did not recover until restarted. The build's
+2026.10.19 recovered on the first post-lift query in every cycle. This is consistent with the
+daemon update in `feeds-patches/packages/0003`, but the bench did not run 2026.10.19 itself, so
+neither the exact cause nor the fixing commit is isolated.
+
+**What it means for the backups:** a Cloudflare outage does not leave the build's proxy stuck when
+the upstream returns, so the Quad9/AdGuard backups remain useful during the outage and the dead
+proxy rejoins immediately afterwards. No watchdog, service restart or default change is needed.
+The router image at the time of this test still had the two stock proxies; the backup migration is
+for the next image, and it only changes which server dnsmasq uses, not whether a proxy's own
+upstream connection recovers.

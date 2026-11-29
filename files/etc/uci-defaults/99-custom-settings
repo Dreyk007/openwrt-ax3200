@@ -113,6 +113,56 @@ if [ "$(uci -q get ax3200.defaults.doh_backup)" != "1" ]; then
 	uci -q commit ax3200
 fi
 
+doh_provider_instance_options() {
+	uci -q show "https-dns-proxy.$1" | sed -n 's/^https-dns-proxy\.[^.]*\.\([^=]*\)=.*/\1/p' | sort
+}
+
+doh_providers_are_package_defaults() {
+	doh_provider_sections=$(uci -q show https-dns-proxy | sed -n 's/^https-dns-proxy\.\([^.=]*\)=https-dns-proxy$/\1/p')
+	[ "$(printf '%s\n' "$doh_provider_sections" | wc -l)" -eq 2 ] || return 1
+	doh_provider_first=$(printf '%s\n' "$doh_provider_sections" | sed -n '1p')
+	doh_provider_second=$(printf '%s\n' "$doh_provider_sections" | sed -n '2p')
+	doh_provider_first_options=$(doh_provider_instance_options "$doh_provider_first")
+	doh_provider_second_options=$(doh_provider_instance_options "$doh_provider_second")
+	[ "$doh_provider_first_options" = "$(printf 'bootstrap_dns\nlisten_port\nresolver_url')" ] || \
+		[ "$doh_provider_first_options" = "$(printf 'bootstrap_dns\nresolver_url')" ] || return 1
+	[ "$doh_provider_second_options" = "$(printf 'bootstrap_dns\nlisten_port\nresolver_url')" ] || \
+		[ "$doh_provider_second_options" = "$(printf 'bootstrap_dns\nresolver_url')" ] || return 1
+	[ "$(uci -q get "https-dns-proxy.$doh_provider_first.resolver_url")" = 'https://cloudflare-dns.com/dns-query' ] || return 1
+	[ "$(uci -q get "https-dns-proxy.$doh_provider_first.bootstrap_dns")" = '1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001' ] || return 1
+	if uci -q get "https-dns-proxy.$doh_provider_first.listen_port" >/dev/null; then
+		[ "$(uci -q get "https-dns-proxy.$doh_provider_first.listen_port")" = '5053' ] || return 1
+	fi
+	[ "$(uci -q get "https-dns-proxy.$doh_provider_second.resolver_url")" = 'https://dns.google/dns-query' ] || return 1
+	[ "$(uci -q get "https-dns-proxy.$doh_provider_second.bootstrap_dns")" = '8.8.8.8,8.8.4.4,2001:4860:4860::8888,2001:4860:4860::8844' ] || return 1
+	if uci -q get "https-dns-proxy.$doh_provider_second.listen_port" >/dev/null; then
+		[ "$(uci -q get "https-dns-proxy.$doh_provider_second.listen_port")" = '5054' ] || return 1
+	fi
+}
+
+# https-dns-proxy backups, once per configuration. Some ISPs have hours-long outages of
+# Cloudflare and Google while the internet still works (the 2026-11-21 4PDA report). Quad9 and
+# AdGuard keep names resolving after a short failover delay. Both are unfiltered: dnsmasq does
+# not always use the same server, so a filtering resolver would block a name only sometimes.
+# Only an untouched package configuration gets the two instances; a user's or Zapret Manager's
+# setup stays as it is. uci-defaults runs before the service starts, so no stop/start is needed:
+# the stale dnsmasq entries in TODO concern reloading an already running service.
+if [ "$(uci -q get ax3200.defaults.doh_providers)" != '1' ]; then
+	if doh_providers_are_package_defaults; then
+		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
+		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://dns10.quad9.net/dns-query"
+		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=9.9.9.9,149.112.112.112,2620:fe::fe,2620:fe::9"
+		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
+		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://unfiltered.adguard-dns.com/dns-query"
+		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=94.140.14.140,94.140.14.141,2a10:50c0::1:ff,2a10:50c0::2:ff"
+		uci -q commit https-dns-proxy
+	fi
+	touch /etc/config/ax3200
+	uci set ax3200.defaults='defaults'
+	uci set ax3200.defaults.doh_providers='1'
+	uci -q commit ax3200
+fi
+
 # Presets for automatic channel selection (effective only when the user picks channel "auto"):
 # keep fixed channels and any user-configured ACS options untouched. On a fresh install,
 # 77_wireless runs /sbin/wifi config before 99-custom-settings (after kmodloader), so radio0 and
