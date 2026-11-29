@@ -131,6 +131,10 @@ to the table there.
   - **Upgrade without a reboot.** The init script maps `restart` to `reload`, and procd keeps
     instances whose command line did not change. So `apk upgrade` leaves the old binary running
     until `stop` and `start` or a reboot.
+- **wifi-scripts 160 MHz DFS rule and `country_code` fix.** Drop our `hostapd.uc` rule and the
+  `56d466a75d` cherry-pick once `openwrt-25.12` contains both `56d466a75d` and the cherry-pick of
+  [openwrt/openwrt#26996](https://github.com/openwrt/openwrt/pull/26996); remove the corresponding
+  `UPGRADING.md` and `AGENTS.md` rows.
 - **netifd patches (`package/network/config/netifd/patches/000[1-6]`).** A sysupgrade left the
   PPPoE session open at the ISP: procd stops netifd before stage2, and netifd 2026-02-26 of 25.12
   ended pppd with SIGKILL, before its Terminate-Request and PADT (lab: no PADT with r15's netifd,
