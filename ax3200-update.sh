@@ -259,6 +259,10 @@ function note_text(r) {
 function check_error(e) {
 	if (e == 'network')
 		return tr('no connection to GitHub', 'нет связи с GitHub');
+	if (e == 'tls')
+		return tr("the secure connection to GitHub could not be verified: check the router's time", 'не удалось проверить защищённое соединение с GitHub: проверьте время на роутере');
+	if (e == 'response')
+		return tr("GitHub's answer could not be read", 'не удалось прочитать ответ GitHub');
 	if (e == 'invalid')
 		return tr('the release information could not be read', 'не удалось прочитать сведения о версии');
 	const m = (type(e) == 'string') ? match(e, /^http ([0-9]+)$/) : null;
@@ -273,6 +277,8 @@ function download_error(dl) {
 	switch (dl ? dl.error : '') {
 	case 'space': return tr('There is not enough free memory for the update.', 'Для обновления не хватает свободной памяти.');
 	case 'network': return tr('The download failed: no connection to GitHub.', 'Загрузка не удалась: нет связи с GitHub.');
+	case 'tls': return tr("The download failed: the secure connection to GitHub could not be verified. Check the router's time.", 'Загрузка не удалась: не удалось проверить защищённое соединение с GitHub. Проверьте время на роутере.');
+	case 'response': return tr("The download failed: GitHub's answer could not be read.", 'Загрузка не удалась: не удалось прочитать ответ GitHub.');
 	case 'http': return tr('The download failed: GitHub returned an error.', 'Загрузка не удалась: GitHub вернул ошибку.');
 	case 'size':
 	case 'checksum': return tr('The downloaded file is damaged. Try again.', 'Загруженный файл повреждён. Попробуйте ещё раз.');

@@ -79,6 +79,9 @@ msgstr ""
 msgid "GitHub returned an error (%s)"
 msgstr ""
 
+msgid "GitHub's answer could not be read"
+msgstr ""
+
 msgid "Grant access to the firmware update check"
 msgstr ""
 
@@ -199,10 +202,16 @@ msgstr ""
 msgid "The download failed: GitHub returned an error."
 msgstr ""
 
+msgid "The download failed: GitHub's answer could not be read."
+msgstr ""
+
 msgid "The download failed: no connection to GitHub."
 msgstr ""
 
 msgid "The download failed: the release information could not be read."
+msgstr ""
+
+msgid "The download failed: the secure connection to GitHub could not be verified. Check the router's time."
 msgstr ""
 
 msgid "The download stopped. Try again."
@@ -374,4 +383,7 @@ msgid "the key of its repository is missing"
 msgstr ""
 
 msgid "the release information could not be read"
+msgstr ""
+
+msgid "the secure connection to GitHub could not be verified: check the router's time"
 msgstr ""

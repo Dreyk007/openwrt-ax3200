@@ -298,9 +298,6 @@ to the table there.
     - RESEARCH §14.
 
   Installing it on the owner's router needs the owner's OK.
-- **Update check: its own message for exit code 7.** With the uclient patches `uclient-fetch`
-  exits with 7 on a response it cannot parse. `fetch()` in `luci-app-fwupdate` treats every code
-  except 8 as no connection, so the page says "no connection to GitHub" then.
 - **PPPoE bench and tests.** The PPPoE changes of 2026-11-21 (kernel `979`–`987`, ppp 2.5.5,
   `ppp6-up`, the netifd patches, SQM on the WAN device) passed the lab over `br-lan` and the bench
   on the `wan` port: a PC in line between the ONT and the router, as the ISP's BRAS

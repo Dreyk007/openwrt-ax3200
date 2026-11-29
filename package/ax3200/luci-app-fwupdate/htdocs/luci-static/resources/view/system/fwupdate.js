@@ -69,6 +69,10 @@ function mb(bytes) {
 function checkError(e) {
 	if (e == 'network')
 		return _('no connection to GitHub');
+	if (e == 'tls')
+		return _("the secure connection to GitHub could not be verified: check the router's time");
+	if (e == 'response')
+		return _("GitHub's answer could not be read");
 	if (e == 'invalid')
 		return _('the release information could not be read');
 	if (/^http [0-9]+$/.test(e))
@@ -135,6 +139,8 @@ function downloadError(dl) {
 	switch (dl.error) {
 	case 'space': return _('There is not enough free memory for the update.');
 	case 'network': return _('The download failed: no connection to GitHub.');
+	case 'tls': return _("The download failed: the secure connection to GitHub could not be verified. Check the router's time.");
+	case 'response': return _("The download failed: GitHub's answer could not be read.");
 	case 'http': return _('The download failed: GitHub returned an error.');
 	case 'size':
 	case 'checksum': return _('The downloaded file is damaged. Try again.');

@@ -82,6 +82,9 @@ msgstr "GitHub вернул ошибку"
 msgid "GitHub returned an error (%s)"
 msgstr "GitHub вернул ошибку (%s)"
 
+msgid "GitHub's answer could not be read"
+msgstr "не удалось прочитать ответ GitHub"
+
 msgid "Grant access to the firmware update check"
 msgstr "Доступ к проверке обновлений прошивки"
 
@@ -202,11 +205,17 @@ msgstr "Часть ваших пакетов установить не удал�
 msgid "The download failed: GitHub returned an error."
 msgstr "Загрузка не удалась: GitHub вернул ошибку."
 
+msgid "The download failed: GitHub's answer could not be read."
+msgstr "Загрузка не удалась: не удалось прочитать ответ GitHub."
+
 msgid "The download failed: no connection to GitHub."
 msgstr "Загрузка не удалась: нет связи с GitHub."
 
 msgid "The download failed: the release information could not be read."
 msgstr "Загрузка не удалась: не удалось прочитать сведения о версии."
+
+msgid "The download failed: the secure connection to GitHub could not be verified. Check the router's time."
+msgstr "Загрузка не удалась: не удалось проверить защищённое соединение с GitHub. Проверьте время на роутере."
 
 msgid "The download stopped. Try again."
 msgstr "Загрузка прервалась. Попробуйте ещё раз."
@@ -378,3 +387,6 @@ msgstr "нет ключа его репозитория"
 
 msgid "the release information could not be read"
 msgstr "не удалось прочитать сведения о версии"
+
+msgid "the secure connection to GitHub could not be verified: check the router's time"
+msgstr "не удалось проверить защищённое соединение с GitHub: проверьте время на роутере"

@@ -85,7 +85,8 @@ function extract_detail(out, rc) {
 	return length(lines) ? join('; ', lines) : 'uclient-fetch exit ' + rc;
 }
 
-// null on success, otherwise 'network', 'stalled' (deadline reached) or 'http <code>'.
+// null on success, otherwise 'network', 'tls', 'response', 'stalled' (deadline reached)
+// or 'http <code>'.
 // Note: uclient-fetch follows HTTP Location headers without restricting scheme downgrades
 // (https -> http); kept as is (TODO.md).
 function fetch(url, file, timeout, deadline) {
@@ -115,6 +116,10 @@ function fetch(url, file, timeout, deadline) {
 		return null;
 	unlink(file);
 	fetch_detail = extract_detail(r[1], r[0]);
+	if (r[0] == 5)
+		return 'tls';
+	if (r[0] == 7)
+		return 'response';
 	if (r[0] == 8) {
 		const m = match(r[1], /HTTP error ([0-9]+)/);
 		return m ? 'http ' + m[1] : 'http';
@@ -190,7 +195,7 @@ function check(tmp) {
 		st.error = st_err || 'invalid';
 		write_json(STATUS, st);
 		log('check failed: ' + st.error + (err ? ' (' + fetch_detail + ')' : ''));
-		return (st_err == 'network') ? 2 : 1;
+		return (st_err == 'network' || st_err == 'tls') ? 2 : 1;
 	}
 
 	const ikey = tag_key(st.installed.release);
@@ -275,7 +280,8 @@ function download() {
 	// counts.
 	if (check('release.dl') != 0) {
 		const e = (read_json(STATUS) || {}).error || 'invalid';
-		return fail((e == 'network') ? 'network' : (e == 'invalid') ? 'release' : 'http',
+		return fail((e == 'network') ? 'network' : (e == 'invalid') ? 'release' :
+			(e == 'tls' || e == 'response') ? e : 'http',
 			'release.json: ' + e + ((e == 'invalid') ? '' : ': ' + fetch_detail));
 	}
 	const cur = read_json(STATUS);
@@ -303,7 +309,7 @@ function download() {
 		return fail('stalled', 'deadline exceeded');
 	const err = fetch(img.url, PART, 60, left);
 	if (err)
-		return fail((err == 'network' || err == 'stalled') ? err : 'http',
+		return fail((err in { network: 1, stalled: 1, tls: 1, response: 1 }) ? err : 'http',
 			(err == 'stalled') ? fetch_detail : err + ': ' + fetch_detail);
 
 	const s = stat(PART);
