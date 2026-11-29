@@ -247,6 +247,7 @@ The files of every change are listed in [UPGRADING.md](UPGRADING.md#12-this-buil
   * no kernel panic when a program that handles traffic through NFQUEUE, such as `nfqws` of zapret, re-injects a packet the kernel does not expect: the packet is dropped and the kernel log shows a warning once (the random reboots of [openwrt/openwrt#26151](https://github.com/openwrt/openwrt/issues/26151));
   * the root certificate "emSign ECC Root CA – G3" is no longer trusted: it issued certificates with keys anyone can recover;
   * musl, CVE-2026-107891: integer overflows in regular expressions;
+  * dnsmasq: its developer's security fixes, among them memory errors in DNS and DHCPv6 processing and a leak that made DNS cache poisoning easier;
   * dnsmasq: large hosts files, such as ad-blocking lists, load in seconds instead of minutes.
 
 ### 6. How the Defaults Are Applied (`99-custom-settings`)
