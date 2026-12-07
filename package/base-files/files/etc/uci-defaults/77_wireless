@@ -16,7 +16,6 @@ radio_enable() {
 	local key='%KEY%'
 	local country='%COUNTRY%'
 	local band="$( uci -q get wireless.radio$num.band )"
-	uci set wireless.radio$num.disabled=0
 	uci set wireless.radio$num.cell_density='0'
 	if [ -n "$country" ]; then
 		uci set wireless.radio$num.country=$country
@@ -51,7 +50,6 @@ radio_enable() {
 		ssid="$( echo -n "$ssid" | tail -c 28 )"
 	fi
 	ssid="$( echo -n "$ssid" | sed -r 's/[\.\,:]+/-/g' )"
-	uci set wireless.default_radio$num.disabled=0
 	uci set wireless.default_radio$num.ssid="$ssid"
 	if [ "$band" = "5g" ]; then
 		uci set wireless.default_radio$num.wnm_sleep_mode='1'
@@ -66,14 +64,22 @@ radio_enable() {
 		uci set wireless.default_radio$num.encryption=$encryption
 		uci set wireless.default_radio$num.key="$key"
 	fi
+	# Set authentication before enabling the AP.
+	uci set wireless.radio$num.disabled=0
+	uci set wireless.default_radio$num.disabled=0
 }
 
-for num in 0 1; do 
-	if [ "$( uci -q get wireless.radio$num.type )" != "" ]; then
-		if [ "$( uci -q get wireless.default_radio$num.key )" == "" ]; then
-			radio_enable $num
-		fi
-	fi
+# Only initialize the stock, disabled OpenWrt APs that "wifi config" creates.
+for num in 0 1; do
+	[ "$(uci -q get wireless.radio$num.type)" = "mac80211" ] || continue
+	[ "$(uci -q get wireless.default_radio$num)" = "wifi-iface" ] || continue
+	[ "$(uci -q get wireless.default_radio$num.device)" = "radio$num" ] || continue
+	[ "$(uci -q get wireless.default_radio$num.mode)" = "ap" ] || continue
+	[ "$(uci -q get wireless.default_radio$num.disabled)" = "1" ] || continue
+	[ "$(uci -q get wireless.default_radio$num.ssid)" = "OpenWrt" ] || continue
+	[ "$(uci -q get wireless.default_radio$num.encryption)" = "none" ] || continue
+	[ -z "$(uci -q get wireless.default_radio$num.key)" ] || continue
+	radio_enable $num
 done
 uci -q commit wireless
 
