@@ -266,6 +266,7 @@ reboot
 * **Verified on the device:** the official `kmod-dummy` and `kmod-wireguard` (with the NEON-accelerated ChaCha20/Poly1305 modules) load and work; a WireGuard tunnel carried ~2 GiB at 530–600 Mbit/s without kernel errors.
 * `ALL_KMODS` only builds all kernel modules into `bin/`; the firmware contains just the selected ones. Without `KALLSYMS` the kernel is ~260 KiB smaller in flash and ~0.7 MiB smaller in RAM, and kernel oops traces show addresses instead of function names (as in official images).
 * Packages are managed with OpenWrt 25.12's native **`apk`** (`apk-mbedtls`) and `luci-app-package-manager`.
+* **PPTP is not supported:** the protocol is outdated and insecure, and the PPTP package from the official repository does not work with this build. PPPoE and L2TP are built in.
 
 ---
 
