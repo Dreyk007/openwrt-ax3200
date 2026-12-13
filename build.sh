@@ -200,9 +200,11 @@ if [ "$QEMU" = 1 ]; then
         # without hardware. The generic profile supplies virtio and its other device packages.
         echo "CONFIG_PACKAGE_kmod-mt7622-firmware=y"
         echo "CONFIG_PACKAGE_kmod-mt7915-firmware=y"
-        # The image has no PPTP: users add ppp-mod-pptp later. Build it as a package (not in the
-        # image), so that the bench installs it in the VM as a user would.
-        echo "CONFIG_PACKAGE_ppp-mod-pptp=m"
+        # The image has neither package: the bench's update group installs both from the build's
+        # repository as a user would. One kernel module and one small userspace tool (tree has
+        # no dependencies beyond libc, unlike jq, which needs libjq).
+        echo "CONFIG_PACKAGE_kmod-dummy=m"
+        echo "CONFIG_PACKAGE_tree=m"
     } > .config
 else
     cp "$CONFIG_SEED" .config

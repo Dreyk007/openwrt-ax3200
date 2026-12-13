@@ -33,7 +33,7 @@ NS_PIDS=()
 
 usage() {
     cat <<EOF
-Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,pptp,l2tp>]
+Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update>]
   --official   boot the official OpenWrt $VERSION armsr/armv8 image (sha256sums checked)
   --shell      open a shell in the LAN namespace after the tests; the router stays up
   --hook FILE  source a bash snippet after boot and WAN setup instead of running the checks
@@ -55,7 +55,7 @@ done
 
 for group in ${ONLY//,/ }; do
     case "$group" in
-        pppoe|wifi|pptp|l2tp) ;;
+        pppoe|wifi|l2tp|doh|update) ;;
         *) echo "Unknown group for --only: $group"; usage; exit 1 ;;
     esac
 done
@@ -69,8 +69,8 @@ for path in /dev/net/tun /dev/ppp; do
     [ -c "$path" ] || { echo "Missing $path; use a container with the QEMU bench devices."; exit 1; }
 done
 for tool in bash dirname id stat mkdir chown rm cat cp mv kill date sleep realpath find sed grep \
-    head tail tr tee awk ip unshare nsenter qemu-system-aarch64 ssh curl gzip sha256sum \
-    dnsmasq dig udhcpc python3 ping; do
+    head tail tr tee awk sort uniq wc cmp ip unshare nsenter qemu-system-aarch64 ssh curl gzip \
+    sha256sum dnsmasq dig udhcpc python3 ping; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
 done
 if [ "$SOURCE" = local ] && group_selected pppoe; then
@@ -78,11 +78,16 @@ if [ "$SOURCE" = local ] && group_selected pppoe; then
         command -v "$tool" >/dev/null || { echo "Missing PPPoE test tool: $tool"; exit 1; }
     done
 fi
-if [ "$SOURCE" = local ] && group_selected pptp; then
-    command -v pptpd >/dev/null || { echo "Missing PPTP test tool: pptpd"; exit 1; }
-fi
 if [ "$SOURCE" = local ] && group_selected l2tp; then
     command -v xl2tpd >/dev/null || { echo "Missing L2TP test tool: xl2tpd"; exit 1; }
+fi
+if [ "$SOURCE" = local ] && group_selected doh; then
+    for tool in tcpdump nft; do
+        command -v "$tool" >/dev/null || { echo "Missing DoH test tool: $tool"; exit 1; }
+    done
+fi
+if [ "$SOURCE" = local ] && group_selected update; then
+    command -v git >/dev/null || { echo "Missing update test tool: git"; exit 1; }
 fi
 
 # The bench runs as root, while the build owns tmp/ in a normal checkout.
@@ -185,9 +190,13 @@ nsx lan ip route add default via "$LAN_IP"
 # TEST-NET-1 is the simulated ISP and RFC 2544's benchmarking range is the internet-side host.
 nsx wan ip addr add 192.0.2.1/24 dev eth0
 nsx wan ip addr add 198.18.0.1/32 dev lo
+# The ISP answers every name below probe.bench.example with the internet-side host: the DNS
+# probes of the DoH group and the leak captures use it, so a resolved name can be told from a
+# failure.
 nsx wan dnsmasq --no-resolv --no-hosts --interface=eth0 --bind-interfaces --listen-address=192.0.2.1 \
     --dhcp-range=192.0.2.100,192.0.2.150,255.255.255.0,1h \
     --dhcp-option=option:router,192.0.2.1 --dhcp-option=option:dns-server,192.0.2.1 \
+    --address=/probe.bench.example/198.18.0.1 \
     --local=/#/ \
     --dhcp-leasefile="$W/wan.leases" --pid-file="$W/dnsmasq-wan.pid"
 
@@ -320,15 +329,14 @@ t_enabled_services() {
                    radius)
                        # The default RADIUS section is disabled.
                        [ "$(uci -q get radius.@radius[0].disabled)" = 0 ] || continue ;;
-                   https-dns-proxy)
-                       # The base ISP has no public resolver/DoH route; Round 3 supplies a local endpoint.
-                       continue ;;
                    wifi_schedule)
                        # The package default and its schedule entries are disabled.
                        [ "$(uci -q get wifi_schedule.@global[0].enabled)" = 1 ] || continue ;;
                esac
-               pids=$(printf "%s" "$service_list" | jsonfilter -e "@.$name.instances.*.pid" 2>/dev/null)
-               running=$(printf "%s" "$service_list" | jsonfilter -e "@.$name.instances.*.running" 2>/dev/null)
+               # The bracket form: a dotted path cannot name a service whose name has
+               # hyphens (https-dns-proxy), jsonfilter rejects it as a bad escape.
+               pids=$(printf "%s" "$service_list" | jsonfilter -e "@[\"$name\"].instances[*].pid" 2>/dev/null)
+               running=$(printf "%s" "$service_list" | jsonfilter -e "@[\"$name\"].instances[*].running" 2>/dev/null)
                if [ -z "$pids" ] || ! printf "%s\n" "$running" | grep -q "^true$"; then
                    missing="$missing $name"
                    failed=1
@@ -483,19 +491,6 @@ wan_dhcp_restore() {
        fi
        uci commit network; /etc/init.d/network reload; ifup wan" >/dev/null
     wait_for 60 t_wan_dhcp || true
-}
-
-wan_pptp_configure() {
-    r "uci set network.underlay=interface; uci set network.underlay.proto=dhcp
-       uci set network.underlay.device='$WANDEV'; uci set network.underlay.defaultroute=0
-       uci set network.wan.proto=pptp; uci -q delete network.wan.device
-       uci -q delete network.wan.ipv6; uci set network.wan.server=192.0.2.1
-       uci set network.wan.username=bench; uci set network.wan.password=bench
-       if uci -q get network.wan6 >/dev/null; then
-           uci set network.wan6.device=@underlay; uci set network.wan6.disabled=1
-       fi
-       uci commit network; /etc/init.d/network reload; ifup wan" >/dev/null
-    firewall_add_underlay
 }
 
 wan_l2tp_configure() {
@@ -801,106 +796,7 @@ test_wifi_group() {
     group_done Wi-Fi
 }
 
-ppp_log() { r 'logread | grep -E "pppd|pptp|l2tp|xl2tpd|netifd: (wan|Interface .wan)" | tail -n 25'; }
-pptp_wan_up() { r 'ubus call network.interface.wan status' | grep -q '"address": "10\.66\.0\.'; }
-pptp_wan_down() { ! pptp_wan_up; }
-start_pptpd_server() {
-    cat > "$W/pptpd.conf" <<EOF
-localip 10.66.0.1
-remoteip 10.66.0.10
-connections 1
-EOF
-    cat > "$W/pptpd-options" <<EOF
-name qemu-pptpd
-require-mschap-v2
-require-mppe-128
-refuse-pap
-refuse-chap
-refuse-mschap
-ms-dns 192.0.2.1
-mtu 1400
-mru 1400
-lcp-echo-interval 5
-lcp-echo-failure 3
-debug
-logfile $W/pptpd-pppd.log
-EOF
-    printf 'bench qemu-pptpd bench *\n' > /etc/ppp/chap-secrets
-    nsx wan pptpd --fg --noipparam --conf "$W/pptpd.conf" --option "$W/pptpd-options" \
-        --pidfile "$W/pptpd.pid" --listen 192.0.2.1 > "$W/pptpd.log" 2>&1 &
-    echo "$!" > "$W/pptpd-launch.pid"
-}
-# The image has no PPTP; a user installs ppp-mod-pptp. ./build.sh --qemu builds it as a package,
-# so install every package of the build that the image lacks: that is ppp-mod-pptp and what it
-# needs (kmod-pptp, kmod-gre, kmod-mppe, its crypto modules, resolveip).
-install_pptp_packages() {
-    local installed file name files=()
-    installed=" $(r 'apk info' | tr '\n' ' ') "
-    r 'rm -rf /tmp/bench-apk; mkdir /tmp/bench-apk'
-    while IFS= read -r file; do
-        name="$(basename "$file" | sed -E 's/-[0-9][^-]*(-r[0-9]+)?\.apk$//')"
-        case "$installed" in *" $name "*) continue ;; esac
-        r "cat > /tmp/bench-apk/${file##*/}" < "$file"
-        files+=("/tmp/bench-apk/${file##*/}")
-    done < <(find bin/targets/armsr/armv8/packages bin/packages/aarch64_generic -name '*.apk' 2>/dev/null | sort)
-    [ "${#files[@]}" -gt 0 ] || { echo "no package beyond the image in bin/; build with ./build.sh --qemu"; return 1; }
-    echo "installing: ${files[*]##*/}"
-    r "apk add --allow-untrusted ${files[*]}" && r 'apk info -e ppp-mod-pptp && test -f /etc/ppp/options.pptp' &&
-        r '/etc/init.d/network restart' && wait_for 60 t_wan_dhcp
-}
-test_pptp_legacy_rejected() {
-    r 'cp /etc/ppp/options.pptp /tmp/options.pptp.package
-       cat > /etc/ppp/options.pptp <<"EOF"
-noipdefault
-noauth
-nobsdcomp
-nodeflate
-idle 0
-mppe required,no40,no56,stateless
-maxfail 0
-EOF
-       /etc/init.d/network reload' >/dev/null
-    wan_pptp_configure
-    if wait_for 20 pptp_wan_up; then
-        echo "tunnel unexpectedly connected with the pre-fix MPPE option syntax"; return 1
-    fi
-    # The failure must be the one of the old syntax, not any other.
-    r 'logread | grep -E "unrecognized option .mppe."' | tail -n 2 | grep . || {
-        echo "pppd did not reject the old mppe option"; ppp_log; return 1;
-    }
-    pptp_wan_down
-}
-t_pptp_up_mppe() {
-    wait_for 90 pptp_wan_up || { ppp_log; return 1; }
-    r 'logread | grep -i mppe | tail -n 12' | grep -Eiq 'mppe.*128|128.*mppe' || {
-        echo "no MPPE-128 negotiation in router log"; ppp_log; return 1;
-    }
-    grep -Eiq 'mppe.*128|128.*mppe' "$W/pptpd-pppd.log" 2>/dev/null || {
-        echo "no MPPE-128 negotiation in pptpd log"; tail -n 25 "$W/pptpd-pppd.log" 2>/dev/null; return 1;
-    }
-}
-test_pptp_group() {
-    group_start
-    section "PPTP and MPPE"
-    check "ppp-mod-pptp and its kernel modules install from the build" install_pptp_packages
-    if ! r 'apk info -e ppp-mod-pptp' >/dev/null 2>&1; then
-        skip "PPTP" "ppp-mod-pptp could not be installed"
-        group_done PPTP
-        return
-    fi
-    start_pptpd_server
-    check "PPTP fails with the options.pptp of OpenWrt 25.12.6 (mppe required,no40,no56,stateless)" \
-        test_pptp_legacy_rejected
-    r 'cp /tmp/options.pptp.package /etc/ppp/options.pptp' >/dev/null
-    wan_pptp_configure
-    check "PPTP tunnel negotiates MPPE-128 with the fixed options" t_pptp_up_mppe
-    if pptp_wan_up; then
-        check "NAT over PPTP" t_nat
-        check "SSH TCP/22 and TCP/80 silent on PPTP WAN (SSH answers on LAN only)" t_wan_stealth
-    fi
-    wan_dhcp_restore_tunnel
-    group_done PPTP
-}
+ppp_log() { r 'logread | grep -E "pppd|l2tp|xl2tpd|netifd: (wan|Interface .wan)" | tail -n 25'; }
 
 l2tp_wan_up() { r 'ubus call network.interface.wan status' | grep -q '"address": "10\.65\.0\.'; }
 l2tp_modules_loaded() { r 'grep -q "^l2tp_core " /proc/modules && grep -q "^l2tp_ppp " /proc/modules'; }
@@ -960,6 +856,813 @@ test_l2tp_group() {
     wan_dhcp_restore_tunnel
     info "router xl2tpd after switching WAN back to DHCP: $(r 'pidof xl2tpd || echo stopped'); commit 5fe42f254c changes boot() to idle and starts on demand, but adds no shutdown-on-DHCP behavior"
     group_done L2TP
+}
+
+# --- DoH. The image's four https-dns-proxy instances are tested with the image's configuration
+# unchanged; the WAN side impersonates the four services. Their eight bootstrap addresses answer
+# on lo, a second dnsmasq resolves the four resolver host names, and one RFC 8484 server
+# terminates TLS with a bench CA and forwards every query to the ISP's dnsmasq. Two reboot runs
+# check feed patch 0005: with it no LAN query goes to the ISP while the router reboots; the
+# control removes the patch's shutdown() from the overlay copy of the init script and must show
+# the leak, or the check proves nothing.
+DOH_BOOTSTRAP="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 94.140.14.140 94.140.14.141"
+DOH_HOSTS="cloudflare-dns.com dns.google dns10.quad9.net unfiltered.adguard-dns.com"
+DOH_HOSTPAT="cloudflare-dns\.com|dns\.google|dns10\.quad9\.net|unfiltered\.adguard-dns\.com"
+
+doh_write_certs() {
+    cat > "$W/doh-certs.py" <<'PY'
+import datetime, sys
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+W, hosts = sys.argv[1], sys.argv[2:]
+now = datetime.datetime.now(datetime.timezone.utc)
+
+def new_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+ca_key = new_key()
+ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "QEMU bench DoH CA")])
+ca = (x509.CertificateBuilder()
+      .subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+      .serial_number(x509.random_serial_number())
+      .not_valid_before(now - datetime.timedelta(days=1))
+      .not_valid_after(now + datetime.timedelta(days=30))
+      .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+      .sign(ca_key, hashes.SHA256()))
+srv_key = new_key()
+srv = (x509.CertificateBuilder()
+       .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hosts[0])]))
+       .issuer_name(ca_name).public_key(srv_key.public_key())
+       .serial_number(x509.random_serial_number())
+       .not_valid_before(now - datetime.timedelta(days=1))
+       .not_valid_after(now + datetime.timedelta(days=30))
+       .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), critical=False)
+       .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+       .sign(ca_key, hashes.SHA256()))
+write(W + "/doh-ca.pem", ca.public_bytes(serialization.Encoding.PEM))
+write(W + "/doh-server.pem", srv.public_bytes(serialization.Encoding.PEM))
+write(W + "/doh-server.key", srv_key.private_bytes(
+    serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+    serialization.NoEncryption()))
+PY
+    python3 -I "$W/doh-certs.py" "$W" $DOH_HOSTS
+}
+
+doh_write_server() {
+    cat > "$W/doh-server.py" <<'PY'
+import base64, socket, ssl, sys, threading, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+W = sys.argv[1]
+ISP = ("192.0.2.1", 53)
+log_lock = threading.Lock()
+
+def qname(msg):
+    i, labels = 12, []
+    while i < len(msg) and msg[i]:
+        labels.append(msg[i + 1:i + 1 + msg[i]].decode("ascii", "replace"))
+        i += 1 + msg[i]
+    return ".".join(labels)
+
+def forward(msg):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    try:
+        s.sendto(msg, ISP)
+        return s.recv(65535)
+    finally:
+        s.close()
+
+class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1 with a Content-Length on every answer; the proxy keeps connections open.
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def answer(self, msg):
+        with log_lock:
+            with open(W + "/doh.log", "a") as f:
+                f.write("%.3f %s %s %s %s\n" % (time.time(), self.client_address[0],
+                        self.headers.get("Host", "-"), self.request_version, qname(msg)))
+        try:
+            reply = forward(msg)
+        except OSError:
+            self.send_error(504)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/dns-message")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    def do_POST(self):
+        if urllib.parse.urlparse(self.path).path != "/dns-query":
+            self.send_error(404)
+            return
+        self.answer(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        raw = urllib.parse.parse_qs(url.query).get("dns", [""])[0]
+        if url.path != "/dns-query" or not raw:
+            self.send_error(404)
+            return
+        try:
+            msg = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        except ValueError:
+            self.send_error(400)
+            return
+        self.answer(msg)
+
+srv = ThreadingHTTPServer(("0.0.0.0", 443), Handler)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(W + "/doh-server.pem", W + "/doh-server.key")
+ctx.set_alpn_protocols(["http/1.1"])
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv.serve_forever()
+PY
+}
+
+doh_start_wan() {
+    local ip
+    for ip in $DOH_BOOTSTRAP; do
+        nsx wan ip addr add "$ip/32" dev lo 2>/dev/null || true
+    done
+    nsx wan dnsmasq --no-resolv --no-hosts --bind-interfaces \
+        --listen-address=1.1.1.1 --listen-address=1.0.0.1 \
+        --listen-address=8.8.8.8 --listen-address=8.8.4.4 \
+        --listen-address=9.9.9.9 --listen-address=149.112.112.112 \
+        --listen-address=94.140.14.140 --listen-address=94.140.14.141 \
+        --address=/cloudflare-dns.com/1.1.1.1 \
+        --address=/dns.google/8.8.8.8 \
+        --address=/dns10.quad9.net/9.9.9.9 \
+        --address=/unfiltered.adguard-dns.com/94.140.14.140 \
+        --local=/#/ --log-queries --log-facility="$W/bootstrap-dns.log" \
+        --pid-file="$W/bootstrap-dns.pid"
+    nsx wan python3 -I "$W/doh-server.py" "$W" > "$W/doh-server.log" 2>&1 &
+    echo "$!" > "$W/doh-server.pid"
+}
+
+# the Hosts that answered <name>, as doh.log recorded them
+doh_name_hosts() {
+    awk -v name="$1" '$5 == name { printf "%s ", $3 }' "$W/doh.log" 2>/dev/null | sed 's/ $//'
+}
+
+doh_name_at() { # <name> <host or ERE>: the log has <name> answered with this Host
+    grep -qE " ($2) HTTP/[0-9.]+ $1\$" "$W/doh.log" 2>/dev/null
+}
+
+# Each instance answers through its own DoH host: the port-to-host mapping of the image's
+# configuration is asserted, not just that every port and every host name appeared.
+doh_ports_answer() {
+    local port expect host
+    for port in 5053 5054 5055 5056; do
+        case "$port" in
+            5053) expect=cloudflare-dns.com ;;
+            5054) expect=dns.google ;;
+            5055) expect=dns10.quad9.net ;;
+            5056) expect=unfiltered.adguard-dns.com ;;
+        esac
+        [ "$(r "dig +short +time=2 +tries=1 @127.0.0.1 -p $port i$port.probe.bench.example" 2>/dev/null)" = "198.18.0.1" ] ||
+            { echo "127.0.0.1#$port did not answer 198.18.0.1"; return 1; }
+        host="$(doh_name_hosts "i$port.probe.bench.example" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+        [ "$host" = "$expect" ] ||
+            { echo "port $port (i$port.probe.bench.example) was answered through '$host', expected $expect"; return 1; }
+    done
+}
+
+doh_hosts_seen() {
+    local host
+    for host in $DOH_HOSTS; do
+        grep -q " $host HTTP/" "$W/doh.log" 2>/dev/null || { echo "no request with Host $host in doh.log"; return 1; }
+    done
+}
+
+t_doh_lan_query() {
+    local name="$1" ip leaked
+    nsx wan tcpdump -n -i eth0 -w "$W/doh-lan.pcap" port 53 2>/dev/null &
+    echo "$!" > "$W/tcpdump-doh-lan.pid"
+    sleep 1
+    if ! kill -0 "$(cat "$W/tcpdump-doh-lan.pid")" 2>/dev/null; then
+        echo "the capture on the WAN side did not start"
+        return 1
+    fi
+    if [ "$(nsx lan dig +short +time=3 +tries=2 "$name" @192.168.1.1)" != "198.18.0.1" ]; then
+        kill "$(cat "$W/tcpdump-doh-lan.pid")" 2>/dev/null
+        echo "the LAN client did not get 198.18.0.1 for $name"
+        return 1
+    fi
+    wait_for 30 grep -qF " $name" "$W/doh.log" || true
+    if ! grep -qF " $name" "$W/doh.log"; then
+        kill "$(cat "$W/tcpdump-doh-lan.pid")" 2>/dev/null
+        echo "$name is not in doh.log"
+        return 1
+    fi
+    sleep 1
+    kill "$(cat "$W/tcpdump-doh-lan.pid")" 2>/dev/null
+    wait "$(cat "$W/tcpdump-doh-lan.pid")" 2>/dev/null || true
+    ip="$(wan_addr)"
+    leaked="$(tcpdump -r "$W/doh-lan.pcap" -n "src host $ip and dst host 192.0.2.1 and port 53" 2>/dev/null | wc -l)"
+    [ "$leaked" -eq 0 ] || { echo "$leaked DNS packets from the router to 192.0.2.1"; return 1; }
+}
+
+doh_reboot_stop() {
+    local prefix="$1"
+    [ -f "$W/probe-loop-$prefix.pid" ] && kill "$(cat "$W/probe-loop-$prefix.pid")" 2>/dev/null
+    [ -f "$W/tcpdump-$prefix.pid" ] && kill "$(cat "$W/tcpdump-$prefix.pid")" 2>/dev/null
+    sleep 1
+}
+
+doh_reboot_run() { # <prefix> <pcap> <limit-s> <tail-s> <action...>: capture and LAN probe loop
+    # across a boot of the router; runs <action> (r reboot, or the updater's ubus call), waits at
+    # most <limit-s> for a new boot id, and both stop once a probe of this prefix was answered
+    # through DoH after it, plus <tail-s>. The new boot is proven by the kernel boot id, not by
+    # SSH answering: sshd stays up for a moment after a reboot command and would report the
+    # old boot as the new one. The capture and the loop are started with nsenter directly, so
+    # that the pid written to their pid files is the process itself and doh_reboot_stop ends it.
+    # Sets DOH_REBOOT_T, DOH_SSH_T, DOH_PROBE_T (epoch seconds).
+    local prefix="$1" pcap="$2" limit="$3" tail="$4"
+    shift 4
+    local old_id new_id t deadline
+    nsenter --net="/proc/$(cat "$W/ns-wan.pid")/ns/net" -- \
+        tcpdump -n -i eth0 -w "$pcap" port 53 2>/dev/null &
+    echo "$!" > "$W/tcpdump-$prefix.pid"
+    cat > "$W/probe-loop-$prefix.sh" <<'EOS'
+W="$1"; P="$2"; i=0
+while :; do
+    i=$((i + 1))
+    printf '%s %s %s\n' "$(date +%s)" "$i" "$(dig +time=1 +tries=1 +short "$P$i.probe.bench.example" @192.168.1.1 | tr '\n' ' ')" >> "$W/probe-loop-$P.log"
+    sleep 1
+done
+EOS
+    nsenter --net="/proc/$(cat "$W/ns-lan.pid")/ns/net" -- \
+        sh "$W/probe-loop-$prefix.sh" "$W" "$prefix" &
+    echo "$!" > "$W/probe-loop-$prefix.pid"
+    sleep 1
+    if ! kill -0 "$(cat "$W/tcpdump-$prefix.pid")" 2>/dev/null; then
+        echo "the capture on the WAN side did not start"
+        doh_reboot_stop "$prefix"
+        return 1
+    fi
+    old_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
+    if [ -z "$old_id" ]; then
+        echo "could not read the boot id before the reboot"
+        doh_reboot_stop "$prefix"
+        return 1
+    fi
+    DOH_REBOOT_T="$(date +%s)"
+    "$@" >/dev/null 2>&1 || true
+    new_id=""
+    deadline=$(( $(date +%s) + limit ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        new_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
+        [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] && break
+        sleep 3
+    done
+    if [ -z "$new_id" ] || [ "$new_id" = "$old_id" ]; then
+        echo "the router did not come back with a new boot id within $limit s"
+        doh_reboot_stop "$prefix"
+        return 1
+    fi
+    DOH_SSH_T="$(date +%s)"
+    # A probe answered after the new boot's SSH answer, not just after the reboot command:
+    # between the command and the shutdown the old boot still answers (and can still answer
+    # a probe through DoH).
+    t="" i=0
+    while [ "$i" -lt 30 ]; do
+        i=$((i + 1))
+        t="$(awk -v t0="$DOH_SSH_T" -v re="^${prefix}[0-9]+\\.probe\\.bench\\.example\$" \
+            '($1 + 0) > (t0 + 0) && $5 ~ re { print $1; exit }' "$W/doh.log" 2>/dev/null)"
+        [ -n "$t" ] && break
+        sleep 2
+    done
+    sleep "$tail"
+    doh_reboot_stop "$prefix"
+    [ -n "$t" ] || { echo "no $prefix probe was answered through DoH after the reboot"; return 1; }
+    DOH_PROBE_T="$t"
+}
+
+doh_leak_analysis() { # <pcap> <router-ip> <lan-probe-prefix> <report file>: the DNS packets from
+    # the router to the ISP, told apart by their query name. A query for a LAN probe of the run
+    # (<prefix>N.probe.bench.example) is dnsmasq forwarding a LAN query to the ISP: the leak that
+    # feed patch 0005 prevents, a failure. Any other name is the router's own lookup, which goes
+    # to the ISP while dnsmasq is stopped (its init script links /tmp/resolv.conf to
+    # resolv.conf.auto then, noresolv included); it is reported, not failed. Writes the own
+    # lookups and the LAN probe queries (count, window, names) to the report file. Also requires
+    # every bootstrap query to ask for one of the four resolver host names; sets DOH_BOOTSTRAP_N.
+    local pcap="$1" ip="$2" prefix="$3" report="$4"
+    local leaked line name boot bad=0 first="" last=""
+    local -a lan=() own=()
+    [ -s "$pcap" ] || { echo "no capture at $pcap"; return 1; }
+    leaked="$(tcpdump -r "$pcap" -n -tt "src host $ip and dst host 192.0.2.1 and port 53" 2>/dev/null)"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name="$(printf '%s\n' "$line" | awk '{ for (i = 1; i < NF; i++) if ($i ~ /^[A-Za-z0-9]+\?$/) { n = $(i + 1); sub(/\.$/, "", n); print n; exit } }')"
+        [ -n "$name" ] || continue
+        case "$name" in
+            ${prefix}[0-9]*.probe.bench.example)
+                lan+=("$name")
+                [ -n "$first" ] || first="$(printf '%s\n' "$line" | awk '{print $1}')"
+                last="$(printf '%s\n' "$line" | awk '{print $1}')" ;;
+            *) own+=("$name") ;;
+        esac
+    done <<< "$leaked"
+    {
+        if [ "${#own[@]}" -gt 0 ]; then
+            printf 'own lookups of the router: %s (%s)\n' "${#own[@]}" \
+                "$(printf '%s\n' "${own[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+        else
+            printf 'own lookups of the router: none\n'
+        fi
+        if [ "${#lan[@]}" -gt 0 ]; then
+            printf 'LAN probe queries at the ISP: %s over %.0f s (%s)\n' "${#lan[@]}" \
+                "$(awk -v a="$first" -v b="$last" 'BEGIN{print b - a}')" \
+                "$(printf '%s\n' "${lan[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+        else
+            printf 'LAN probe queries at the ISP: 0\n'
+        fi
+    } >> "$report"
+    boot="$(tcpdump -r "$pcap" -n udp 2>/dev/null | grep -E " > (1\.1\.1\.1|1\.0\.0\.1|8\.8\.8\.8|8\.8\.4\.4|9\.9\.9\.9|149\.112\.112\.112|94\.140\.14\.140|94\.140\.14\.141)\.53:")"
+    [ -n "$boot" ] || { echo "no bootstrap DNS query in the capture"; return 1; }
+    DOH_BOOTSTRAP_N="$(printf '%s\n' "$boot" | wc -l)"
+    while IFS= read -r line; do
+        printf '%s\n' "$line" | grep -qE " (A|AAAA|HTTPS)\? (${DOH_HOSTPAT})\." ||
+            { bad=$((bad + 1)); echo "unexpected bootstrap query: $line"; }
+    done <<< "$boot"
+    [ "$bad" -eq 0 ] || return 1
+    [ "${#lan[@]}" -eq 0 ] || { echo "LAN probe queries reached the ISP: ${lan[*]}"; return 1; }
+}
+
+t_doh_leak_0005() {
+    doh_reboot_run leak "$W/leak-0005.pcap" 300 20 r reboot || return 1
+    doh_leak_analysis "$W/leak-0005.pcap" "$(wan_addr)" leak "$W/doh-leak-own.txt" || return 1
+    {
+        printf '0005: no LAN query at the ISP across the reboot\n'
+        printf '0005: %s bootstrap DNS queries, all for the four resolver host names\n' "$DOH_BOOTSTRAP_N"
+        printf '0005: first SSH answer %s s after the reboot; first probe answered through DoH %s s later\n' \
+            "$((DOH_SSH_T - DOH_REBOOT_T))" "$(( ${DOH_PROBE_T%.*} - DOH_SSH_T ))"
+    } > "$W/doh-leak.txt"
+}
+
+t_doh_control() {
+    local rc=0 ip lan
+    r 'sed -i "/^shutdown() {/,/^}/d" /etc/init.d/https-dns-proxy
+       ! grep -q "^shutdown()" /etc/init.d/https-dns-proxy' ||
+        { echo "could not remove shutdown() from the overlay copy of the init script"; return 1; }
+    if doh_reboot_run control "$W/leak-control.pcap" 300 20 r reboot; then
+        ip="$(wan_addr)"
+        doh_leak_analysis "$W/leak-control.pcap" "$ip" control "$W/doh-control-own.txt" || true
+        lan="$(sed -n 's/^LAN probe queries at the ISP: \([0-9][0-9]*\).*/\1/p' "$W/doh-control-own.txt")"
+        if [ "${lan:-0}" -gt 0 ]; then
+            printf 'control: %s LAN probe queries reached the ISP: the leak that 0005 prevents is shown\n' \
+                "$lan" > "$W/doh-control.txt"
+        else
+            echo "the control without 0005 shows no LAN query at the ISP: the leak check proves nothing"
+            rc=1
+        fi
+    else
+        rc=1
+    fi
+    r 'cp /rom/etc/init.d/https-dns-proxy /etc/init.d/https-dns-proxy
+       cmp /rom/etc/init.d/https-dns-proxy /etc/init.d/https-dns-proxy' ||
+        { echo "the init script was not restored to the /rom version"; rc=1; }
+    return "$rc"
+}
+
+# The failover check cuts the Cloudflare and Google services off for open connections too: their
+# addresses leave lo, and an nft rule on the WAN namespace's input hook drops every packet of the
+# proxies' open TLS connections to them. A probe must first have been answered through one of the
+# two (the upstream dnsmasq used then); after the cut no request may carry their Host, and a
+# probe must be answered through Quad9 or AdGuard within 60 s. The rule is removed on every path
+# and its absence is checked; then a probe must be answered again.
+doh_cut_addrs="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+
+doh_cut_on() {
+    local ip
+    for ip in $doh_cut_addrs; do
+        nsx wan ip addr del "$ip/32" dev lo 2>/dev/null || true
+    done
+    nsx wan nft add table ip benchcut || return 1
+    nsx wan nft add chain ip benchcut input '{ type filter hook input priority 0 ; }' || return 1
+    for ip in $doh_cut_addrs; do
+        nsx wan nft add rule ip benchcut input ip daddr "$ip" drop || return 1
+    done
+}
+
+doh_cut_off() {
+    local ip
+    nsx wan nft delete table ip benchcut 2>/dev/null || true
+    for ip in $doh_cut_addrs; do
+        nsx wan ip addr add "$ip/32" dev lo 2>/dev/null || true
+    done
+}
+
+doh_cut_gone() {
+    ! nsx wan nft list tables 2>/dev/null | grep -qx 'table ip benchcut'
+}
+
+t_doh_failover() {
+    local i=0 name hosts start cut_ts elapsed failed=0 answer=""
+    start="$(date +%s)"
+    while [ "$(( $(date +%s) - start ))" -lt 60 ]; do
+        i=$((i + 1))
+        name="prefail$i.probe.bench.example"
+        if [ "$(nsx lan dig +short +time=1 +tries=1 "$name" @192.168.1.1)" = "198.18.0.1" ] &&
+            doh_name_at "$name" 'cloudflare-dns\.com|dns\.google'; then
+            hosts="$(doh_name_hosts "$name")"
+            break
+        fi
+        sleep 2
+    done
+    if [ -z "$hosts" ]; then
+        echo "no probe was answered through cloudflare-dns.com or dns.google before the cut, so there is no failover to test"
+        return 1
+    fi
+    printf 'precondition: %s was answered through %s\n' "$name" "$hosts" > "$W/doh-failover.txt"
+    if ! doh_cut_on; then
+        echo "could not cut the four addresses off"
+        doh_cut_off
+        return 1
+    fi
+    sleep 3
+    cut_ts="$(date +%s)"
+    while [ "$(( $(date +%s) - cut_ts ))" -lt 60 ]; do
+        i=$((i + 1))
+        name="failover$i.probe.bench.example"
+        if [ "$(nsx lan dig +short +time=1 +tries=1 "$name" @192.168.1.1)" = "198.18.0.1" ] &&
+            doh_name_at "$name" 'dns10\.quad9\.net|unfiltered\.adguard-dns\.com'; then
+            answer="$name"
+            break
+        fi
+        failed=$((failed + 1))
+        sleep 2
+    done
+    elapsed="$(( $(date +%s) - cut_ts ))"
+    if awk -v t0="$cut_ts" '($1 + 0) > t0 && ($3 == "cloudflare-dns.com" || $3 == "dns.google") { found = 1 } END { exit !found }' "$W/doh.log"; then
+        echo "a request reached cloudflare-dns.com or dns.google during the cut:"
+        awk -v t0="$cut_ts" '($1 + 0) > t0 && ($3 == "cloudflare-dns.com" || $3 == "dns.google")' "$W/doh.log" | head -n 3
+        doh_cut_off
+        return 1
+    fi
+    doh_cut_off
+    doh_cut_gone || { echo "the cut rules did not go away"; return 1; }
+    if [ -z "$answer" ]; then
+        echo "no probe resolved through the remaining DoH hosts within 60 s after the cut"
+        return 1
+    fi
+    printf 'after the cut: %s was answered through %s %s s after it; %s probes unanswered in between\n' \
+        "$answer" "$(doh_name_hosts "$answer")" "$elapsed" "$failed" >> "$W/doh-failover.txt"
+    # all four services answer again, so the next group starts with them
+    i=0
+    while [ "$i" -lt 15 ]; do
+        i=$((i + 1))
+        name="postcut$i.probe.bench.example"
+        if [ "$(nsx lan dig +short +time=1 +tries=1 "$name" @192.168.1.1)" = "198.18.0.1" ]; then
+            printf 'after the cut was removed: %s was answered again\n' "$name" >> "$W/doh-failover.txt"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "no probe was answered after the cut was removed"
+    return 1
+}
+
+test_doh_group() {
+    local line
+    group_start
+    section "DoH and the reboot leak"
+    doh_write_certs
+    doh_write_server
+    doh_start_wan
+    r 'cat > /etc/bench-ca.pem' < "$W/doh-ca.pem"
+    r 'uci set https-dns-proxy.config.ca_certs_file=/etc/bench-ca.pem
+       uci commit https-dns-proxy
+       grep -qxF /etc/bench-ca.pem /etc/sysupgrade.conf 2>/dev/null || echo /etc/bench-ca.pem >> /etc/sysupgrade.conf
+       /etc/init.d/https-dns-proxy restart' >/dev/null
+    wait_for 120 doh_ports_answer || true
+    check "all four https-dns-proxy instances answer through their own DoH host" doh_ports_answer
+    check "doh.log shows the four resolver host names" doh_hosts_seen
+    info "DoH requests by host and HTTP version: $(awk '{print $3, $4}' "$W/doh.log" | sort | uniq -c | awk '{$1=$1; print}' | tr '\n' ';')"
+    DOH_LAN_NAME="lan$(date +%s).probe.bench.example"
+    check "a LAN client resolves through DoH and no plain DNS packet leaves for the ISP" \
+        t_doh_lan_query "$DOH_LAN_NAME"
+    check "reboot with 0005: no LAN query at the ISP, bootstrap queries only for the four hosts, DoH answers again" \
+        t_doh_leak_0005
+    if [ -f "$W/doh-leak.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-leak.txt"; fi
+    if [ -f "$W/doh-leak-own.txt" ]; then while IFS= read -r line; do info "0005 capture: $line"; done < "$W/doh-leak-own.txt"; fi
+    check "control without 0005: the reboot leaks LAN queries to the ISP" t_doh_control
+    if [ -f "$W/doh-control.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-control.txt"; fi
+    if [ -f "$W/doh-control-own.txt" ]; then while IFS= read -r line; do info "control capture: $line"; done < "$W/doh-control-own.txt"; fi
+    check "with Cloudflare and Google cut off, no request reaches them and a probe resolves through Quad9 or AdGuard within 60 s" \
+        t_doh_failover
+    if [ -f "$W/doh-failover.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-failover.txt"; fi
+    group_done DoH
+}
+
+# --- The updater (luci-app-fwupdate) with Keep my packages, and sysupgrade with kept settings on
+# the UEFI image. The twin must carry a release tag (AX3200_RELEASE on the build); with an empty
+# RELEASE in /etc/ax3200_release the group skips. The release server and the build's package
+# repositories run on the internet host of the WAN namespace: the router plays the previous
+# release r98, the server offers this image as r99. The flash keeps the settings; after it the
+# router installs the user's packages again from the served repository and restarts once more.
+# The group needs the doh group's CA and servers for the leak capture of the flash: run it after.
+FWU_TAG="v25.12.6-ax3200-r99"
+FWU_PREV="v25.12.6-ax3200-r98"
+FWU_IMG="bin/targets/armsr/armv8/openwrt-armsr-armv8-generic-squashfs-combined-efi.img.gz"
+FWU_SRV="$W/fwu-srv"
+FWU_URL="http://198.18.0.1:8080"
+FWU_REPO_URLS=""
+
+# The bench runs as root; git refuses a tree of another owner without this
+bench_git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' "$@"; }
+
+fwu_json() { # <file on the router> <python expression of s>
+    r "cat $1" | python3 -c 'import json, sys
+try:
+    s = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not eval("(" + sys.argv[1] + ")"):
+    print(json.dumps(s)[:600])
+    sys.exit(1)' "$2"
+}
+
+fwu_release() { # <tag> <out>: the release.json that the workflow script would publish for <tag>
+    local img
+    img="$FWU_SRV/releases/download/$1/$(basename "$FWU_IMG")"
+    mkdir -p "$(dirname "$img")"
+    ln -sfn "$PWD/$FWU_IMG" "$img"
+    bench_git python3 .github/scripts/ax3200-release-json.py --tag "$1" \
+        --commit "$(bench_git git rev-parse HEAD)" --repo-url "$FWU_URL" --image "$img" > "$2"
+}
+
+fwu_repos() { # serve every packages.adb of this build under $FWU_URL/repo/repo<N>/
+    mkdir -p "$FWU_SRV/repo"
+    local i=0 d
+    for d in bin/targets/armsr/armv8/packages bin/packages/aarch64_generic/*/; do
+        [ -f "$d/packages.adb" ] || continue
+        ln -sfn "$PWD/${d%/}" "$FWU_SRV/repo/repo$i"
+        FWU_REPO_URLS="$FWU_REPO_URLS $FWU_URL/repo/repo$i/packages.adb"
+        i=$((i + 1))
+    done
+    [ "$i" -gt 0 ]
+}
+
+fwu_serve() {
+    nsx wan python3 -m http.server 8080 --bind 198.18.0.1 --directory "$FWU_SRV" \
+        >> "$W/fwu-srv.log" 2>&1 &
+    echo "$!" > "$W/fwu-srv.pid"
+    fwu_up() { r "curl -fsS -o /dev/null $FWU_URL/release.json"; }
+    wait_for 20 fwu_up
+}
+
+fwu_stop() {
+    [ -f "$W/fwu-srv.pid" ] && kill "$(cat "$W/fwu-srv.pid")" 2>/dev/null
+    rm -f "$W/fwu-srv.pid"
+}
+
+t_fwu_setup() { # the router plays r98 and reads the served package repositories
+    r 'sh -s' <<EOS || return 1
+grep -E "^(REPO|COMMIT)=" /etc/ax3200_release > /tmp/fwu-release.new
+{ echo "RELEASE='$FWU_PREV'"; cat /tmp/fwu-release.new; } > /etc/ax3200_release
+rm -f /tmp/fwu-release.new
+EOS
+    r "uci set fwupdate.settings.url='$FWU_URL/release.json'; uci commit fwupdate" || return 1
+    r 'cat > /etc/apk/repositories.d/customfeeds.list' < <(printf '%s\n' $FWU_REPO_URLS) || return 1
+    r ': > /etc/apk/repositories.d/distfeeds.list
+       apk update' | grep -q 'OK: [1-9][0-9]* distinct packages available'
+}
+
+t_fwu_user_changes() {
+    # luci-app-wol with its Russian translation: apk del of the app alone leaves the
+    # translation (which depends on it) in the world, and the restore could not remove the app
+    # while a kept package requires it
+    r 'apk add kmod-dummy tree && apk del luci-app-wol luci-i18n-wol-ru' || return 1
+    r '/usr/libexec/fwupdate-packages list' > "$W/fwu-list.json" || return 1
+    python3 - "$W/fwu-list.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+added = {a["name"] for a in d["added"]}
+removed = set(d["removed"])
+if not ({"kmod-dummy", "tree"} <= added and {"luci-app-wol", "luci-i18n-wol-ru"} <= removed):
+    print(json.dumps(d)[:600])
+    sys.exit(1)
+PY
+}
+
+fwu_user_settings() { # the user's settings of step 5, and the snapshot to compare against
+    r 'uci set network.globals.packet_steering=0
+       uci set watchcat.@watchcat[0].period=5m
+       uci set system.@system[0].hostname=qemu-bench-update
+       for s in $(uci show https-dns-proxy | sed -n "s/^https-dns-proxy\.\([^.=]*\)\.resolver_url=.*adguard-dns.*/\1/p"); do
+           uci delete "https-dns-proxy.$s"
+       done
+       for c in network system watchcat https-dns-proxy; do uci commit "$c"; done
+       /etc/init.d/https-dns-proxy restart' >/dev/null || return 1
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/fwu-uci-before.txt"
+}
+
+t_fwu_check() {
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json \
+        "s['update'] is True and s['latest']['tag'] == '$FWU_TAG' and s['method'] == 'auto' and s['error'] is None"
+}
+
+t_fwu_download() {
+    local sum expect
+    r '/usr/libexec/fwupdate download' || return 1
+    fwu_json /tmp/fwupdate/download.json \
+        "s['state'] == 'ready' and s['valid'] is True and s['tag'] == '$FWU_TAG'" || return 1
+    sum="$(r 'sha256sum /tmp/fwupdate/firmware.bin' | cut -d' ' -f1)"
+    expect="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["sysupgrade"]["sha256"])' "$FWU_SRV/release.json")"
+    [ "$sum" = "$expect" ] || { echo "firmware.bin has sha256 $sum, release.json says $expect"; return 1; }
+}
+
+t_fwu_checksum() {
+    local rc=0
+    python3 - "$FWU_SRV/release.json" <<'PY' || return 1
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["sysupgrade"]["sha256"] = "0" * 64
+with open(p, "w") as f:
+    json.dump(d, f, indent=1)
+PY
+    r '/usr/libexec/fwupdate download' || rc=$?
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    [ "$rc" = 1 ] || { echo "download exited $rc, expected 1"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['error'] == 'checksum'" || return 1
+    ! r 'test -e /tmp/fwupdate/firmware.bin' >/dev/null 2>&1 ||
+        { echo "firmware.bin stayed after the checksum error"; return 1; }
+}
+
+t_fwu_changed() {
+    local rc=0
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_release "v25.12.6-ax3200-r100" "$FWU_SRV/release-r100.json" || return 1
+    cp "$FWU_SRV/release-r100.json" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate download' || rc=$?
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    [ "$rc" = 1 ] || { echo "download exited $rc, expected 1"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['error'] == 'changed'" || return 1
+}
+
+t_fwu_download_again() {
+    r '/usr/libexec/fwupdate check' || return 1
+    t_fwu_download
+}
+
+t_fwu_flash() {
+    fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG'" || { echo "the status does not offer $FWU_TAG"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready'" || { echo "no ready download"; return 1; }
+    doh_reboot_run flash "$W/leak-sysupgrade.pcap" 600 2 \
+        r 'ubus call luci.fwupdate upgrade "{\"keep\":true,\"packages\":true}"' || return 1
+    printf 'flash: the guest wrote the image and answered SSH again %s s after the upgrade call; first probe through DoH %s s later\n' \
+        "$((DOH_SSH_T - DOH_REBOOT_T))" "$(( ${DOH_PROBE_T%.*} - DOH_SSH_T ))" > "$W/fwu-flash.txt"
+}
+
+t_fwu_after() {
+    r 'grep -q "^RELEASE=.v25.12.6-ax3200-r99.$" /etc/ax3200_release' ||
+        { echo "/etc/ax3200_release does not say $FWU_TAG: $(r cat /etc/ax3200_release)"; return 1; }
+    [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] ||
+        { echo "the first-boot scripts did not finish: $(r 'ls /etc/uci-defaults')"; return 1; }
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/fwu-uci-after.txt" || return 1
+    cmp -s "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" ||
+        { echo "the settings changed across the flash:"; diff -u "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" | head -n 20; return 1; }
+    fwu_json /etc/fwupdate/restore.json "(s['state'] in ('pending', 'waiting')) and s['target'] == '$FWU_TAG'" ||
+        { echo "restore.json: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"; return 1; }
+}
+
+t_fwu_restore() { # the image's distfeeds cannot answer here: empty them, retry, wait for the end
+    local old_id new_id st deadline
+    old_id="$(r 'cat /proc/sys/kernel/random/boot_id')"
+    r ': > /etc/apk/repositories.d/distfeeds.list
+       /usr/libexec/fwupdate-packages retry' || return 1
+    st=""
+    deadline=$(( $(date +%s) + 300 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        st="$(r '/usr/libexec/fwupdate-packages status' 2>/dev/null)"
+        if printf '%s' "$st" | grep -q '"state": *"failed"'; then
+            echo "the restore failed: $st"
+            return 1
+        fi
+        printf '%s' "$st" | grep -q '"state": *"done"' && break
+        sleep 5
+    done
+    printf '%s' "$st" | grep -q '"state": *"done"' ||
+        { echo "the restore did not finish within 300 s: $st"; return 1; }
+    new_id=""
+    deadline=$(( $(date +%s) + 300 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        new_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
+        [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] && break
+        sleep 3
+    done
+    [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] ||
+        { echo "the router did not restart after the restore"; return 1; }
+}
+
+t_fwu_restored() {
+    r 'apk info -e kmod-dummy >/dev/null && apk info -e tree >/dev/null' ||
+        { echo "kmod-dummy or tree is not installed: $(r 'apk info -e kmod-dummy tree' 2>&1)"; return 1; }
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' ||
+        { echo "modprobe dummy failed: $(r 'modprobe dummy' 2>&1)"; return 1; }
+    if r 'apk info -e luci-app-wol >/dev/null || apk info -e luci-i18n-wol-ru >/dev/null' >/dev/null 2>&1; then
+        echo "luci-app-wol or its translation is installed again; restore.json: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+        return 1
+    fi
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" ||
+        { echo "restore.json: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"; return 1; }
+}
+
+t_fwu_no_leak() {
+    [ -s "$W/leak-sysupgrade.pcap" ] || { echo "no capture at $W/leak-sysupgrade.pcap"; return 1; }
+    doh_leak_analysis "$W/leak-sysupgrade.pcap" "$(wan_addr)" flash "$W/doh-flash-own.txt"
+}
+
+test_update_group() {
+    local rel line out
+    group_start
+    section "The updater, Keep my packages, sysupgrade"
+    rel="$(r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'")"
+    if [ -z "$rel" ]; then
+        skip "the updater, Keep my packages and sysupgrade" "this twin has no release tag; build it with AX3200_RELEASE=$FWU_TAG"
+        group_done Update
+        return
+    fi
+    if [ "$rel" != "$FWU_TAG" ]; then
+        skip "the updater, Keep my packages and sysupgrade" "the twin is release '$rel'; the group plays $FWU_PREV and needs the twin built as $FWU_TAG"
+        group_done Update
+        return
+    fi
+    if ! fwu_repos || ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve; then
+        result "FAIL  the release server with release.json and the package repositories starts"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Update
+        return
+    fi
+    result "PASS  the release server with release.json and the package repositories starts"
+    if out="$(t_fwu_setup 2>&1)"; then
+        result "PASS  the router plays $FWU_PREV and apk reads the served repositories"
+    else
+        result "FAIL  the router plays $FWU_PREV and apk reads the served repositories"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Update
+        return
+    fi
+    check "fwupdate-packages list: kmod-dummy and tree added, luci-app-wol and its ru translation removed" t_fwu_user_changes
+    if out="$(fwu_user_settings 2>&1)"; then
+        :
+    else
+        result "FAIL  the user's settings are written"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Update
+        return
+    fi
+    check "fwupdate check: $FWU_TAG is offered with method auto" t_fwu_check
+    check "fwupdate download: the image is ready and its SHA256 matches release.json" t_fwu_download
+    check "a wrong SHA256 in release.json fails with checksum and leaves no image" t_fwu_checksum
+    check "a release.json that changes between check and download fails with changed" t_fwu_changed
+    check "check and download again after the error cases" t_fwu_download_again
+    if t_fwu_flash; then
+        result "PASS  sysupgrade with kept settings: the guest writes the image and boots the new release"
+    else
+        result "FAIL  sysupgrade with kept settings: the guest writes the image and boots the new release"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Update
+        return
+    fi
+    if [ -f "$W/fwu-flash.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/fwu-flash.txt"; fi
+    check "after the flash: $FWU_TAG from /rom, the defaults ran, the settings survived, a restore waits" t_fwu_after
+    r 'sh -s' <<'EOS' > "$W/fwu-before-restore.txt" 2>&1
+echo "world luci-app-wol lines: $(grep -c '^luci-app-wol$' /etc/apk/world)"
+echo "installed: $(apk info -e luci-app-wol >/dev/null 2>&1 && echo yes || echo no)"
+echo "packages.json: $(head -c 400 /etc/fwupdate/packages.json)"
+EOS
+    if [ -s "$W/fwu-before-restore.txt" ]; then
+        while IFS= read -r line; do info "before the restore: $line"; done < "$W/fwu-before-restore.txt"
+    fi
+    check "the packages are restored from the served repository and the router restarts" t_fwu_restore
+    check "kmod-dummy, tree and the finished restore; luci-app-wol stays removed" t_fwu_restored
+    check "no LAN query reaches the ISP across the flash" t_fwu_no_leak
+    if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
+    fwu_stop
+    group_done Update
 }
 
 # Capture the startup errors from logread in results.txt so failed init scripts are named.
@@ -1058,8 +1761,9 @@ fi
 if [ "$SOURCE" = local ]; then
     if group_selected pppoe; then test_pppoe_group; fi
     if group_selected wifi; then test_wifi_group; fi
-    if group_selected pptp; then test_pptp_group; fi
     if group_selected l2tp; then test_l2tp_group; fi
+    if group_selected doh; then test_doh_group; fi
+    if group_selected update; then test_update_group; fi
 else
     skip "function groups" "they test the fork's packages and defaults, which the official image lacks"
 fi

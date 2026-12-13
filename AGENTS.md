@@ -69,11 +69,15 @@ documents do not cover.
   rejects the antenna and distance settings (`-95` in the log); that is not a fault of the image.
 - QEMU cannot show the MT7622/MT7915 radios and WED, the PPE, the MT7531 ports, NAND/UBI, the
   U-Boot environment, LEDs and buttons, or speed. Test those on the router.
-- `tests/qemu/bench.sh` runs the base checks and the groups `pppoe`, `wifi`, `pptp` and `l2tp`;
-  `--only pppoe,l2tp` runs some groups, `--official` boots the official armsr image after its
-  `sha256sums`, `--shell` opens a shell in the LAN namespace afterwards, `--hook <file>` sources
-  a Bash file after boot instead of the checks. Results and the serial console go to
-  `tmp/qemu-bench/`. A full run takes about 5 minutes.
+- `tests/qemu/bench.sh` runs the base checks and the groups `pppoe`, `wifi`, `l2tp`, `doh` and
+  `update`; `--only pppoe,l2tp` runs some groups, `--official` boots the official armsr image
+  after its `sha256sums`, `--shell` opens a shell in the LAN namespace afterwards, `--hook <file>`
+  sources a Bash file after boot instead of the checks. Results and the serial console go to
+  `tmp/qemu-bench/`. A full run takes 10–15 minutes: the `doh` group reboots the guest twice
+  (the reboot leak of feed patch `0005` and its control) and `update` flashes the image with the
+  settings kept and boots it twice more. `update` needs a twin built with a release tag
+  (`AX3200_RELEASE=v25.12.6-ax3200-r99 ./build.sh --ccache --qemu`) and runs after `doh`; a twin
+  without the tag skips it.
 - The ISP side of the bench runs in network namespaces of the host's kernel, so the bench needs
   root with `NET_ADMIN` and `SYS_ADMIN`, `/dev/net/tun`, `/dev/ppp` and the host modules
   `ppp_generic`, `pppoe`, `gre`, `l2tp_ppp`. In a plain Debian container:
@@ -81,7 +85,8 @@ documents do not cover.
   --device=/dev/net/tun --device=/dev/ppp -v "$PWD:/work/openwrt" -w /work/openwrt debian:stable-slim`,
   then `DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates bash coreutils findutils
   grep sed gawk util-linux iproute2 qemu-system-arm qemu-efi-aarch64 dnsmasq bind9-dnsutils udhcpc
-  openssh-client curl gzip python3 iputils-ping iperf3 pppoe kea-dhcp6-server pptpd xl2tpd`.
+  openssh-client curl gzip python3 python3-cryptography tcpdump nftables git iputils-ping iperf3
+  pppoe kea-dhcp6-server xl2tpd`.
 
 ## LuCI and ucode
 
