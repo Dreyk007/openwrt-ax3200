@@ -1299,7 +1299,20 @@ dnsmasq_stop()
 
 	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
 	config_get_bool localuse "$cfg" localuse "$localuse"
-	[ "$localuse" -gt 0 ] && ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
+	if [ "$localuse" -gt 0 ]; then
+		if [ "$noresolv" = 1 ]; then
+			# noresolv says dnsmasq must not use the resolv file (the
+			# https-dns-proxy setup): keep the router's own resolver on dnsmasq's
+			# address. A jail started while dnsmasq is stopped binds this file
+			# for its whole life, and the ISP's servers here would keep
+			# everything it resolves going to the ISP after dnsmasq is back.
+			rm -f /tmp/resolv.conf
+			echo "nameserver 127.0.0.1" >> /tmp/resolv.conf
+			[ -e /proc/sys/net/ipv6 ] && echo "nameserver ::1" >> /tmp/resolv.conf
+		else
+			ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
+		fi
+	fi
 
 	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
 }

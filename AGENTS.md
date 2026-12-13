@@ -77,7 +77,12 @@ documents do not cover.
   (the reboot leak of feed patch `0005` and its control) and `update` flashes the image with the
   settings kept and boots it twice more. `update` needs a twin built with a release tag
   (`AX3200_RELEASE=v25.12.6-ax3200-r99 ./build.sh --ccache --qemu`) and runs after `doh`; a twin
-  without the tag skips it.
+  without the tag skips it. In the `doh` group's `0005` capture and in the `update` group's flash
+  capture no DNS lookup of the router may reach the ISP, neither a LAN query nor the router's own
+  lookups; a deterministic `doh` check stops dnsmasq, restarts the NTP client in that window (a
+  procd jail binds the resolver file when it starts, so the client keeps it for its whole life)
+  and requires every jailed process to see only the local resolver. The control reboot reports
+  its own lookups without failing.
 - The ISP side of the bench runs in network namespaces of the host's kernel, so the bench needs
   root with `NET_ADMIN` and `SYS_ADMIN`, `/dev/net/tun`, `/dev/ppp` and the host modules
   `ppp_generic`, `pppoe`, `gre`, `l2tp_ppp`. In a plain Debian container:

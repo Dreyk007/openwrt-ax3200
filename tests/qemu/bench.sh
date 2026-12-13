@@ -1074,6 +1074,52 @@ t_doh_lan_query() {
     [ "$leaked" -eq 0 ] || { echo "$leaked DNS packets from the router to 192.0.2.1"; return 1; }
 }
 
+# A procd jail with its own mount namespace and the host's network binds /etc/resolv.conf when
+# it starts, so a service (re)started while dnsmasq is stopped keeps the ISP's resolver file for
+# its whole life - the NTP client does, and it retries while its servers do not resolve (the
+# bench's ISP answers NXDOMAIN). This stops dnsmasq, restarts the NTP client in that window and
+# starts dnsmasq again; right after that no jailed process may see anything but the local
+# resolver, and the NTP client is restarted once more with dnsmasq up, so that no instance bound
+# to the ISP's file is left for the later captures.
+t_doh_jailed_resolver() {
+    local line ns
+    r '[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = 1 ] || { echo "not the noresolv setup"; exit 1; }
+       service dnsmasq stop
+       sleep 1
+       /etc/init.d/sysntpd restart >/dev/null 2>&1
+       sleep 2
+       service dnsmasq start
+       echo "router $(tr "\n" ";" < /tmp/resolv.conf)"
+       for u in $(pgrep -f "^/sbin/ujail"); do
+           for p in $(grep -l "^PPid:[[:space:]]*$u$" /proc/[0-9]*/status 2>/dev/null | cut -d/ -f3); do
+               echo "jail $p $(tr "\n" ";" < /proc/$p/root/etc/resolv.conf 2>/dev/null)"
+           done
+       done
+       /etc/init.d/sysntpd restart >/dev/null 2>&1
+       ifup wan' > "$W/doh-jailed.txt" 2>&1 || { cat "$W/doh-jailed.txt"; return 1; }
+    wait_for 60 t_wan_dhcp || true
+    if ! grep -q '^jail ' "$W/doh-jailed.txt"; then
+        echo "no jailed process found"
+        return 1
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            "router "*|"jail "*) ;;
+            *) continue ;;
+        esac
+        if ! printf '%s\n' "$line" | grep -q 'nameserver '; then
+            echo "no nameserver in: $line"
+            return 1
+        fi
+        for ns in $(printf '%s\n' "$line" | grep -o 'nameserver [^;]*' | awk '{print $2}'); do
+            case "$ns" in
+                127.0.0.1|::1) ;;
+                *) echo "not the local resolver in: $line"; return 1 ;;
+            esac
+        done
+    done < "$W/doh-jailed.txt"
+}
+
 doh_reboot_stop() {
     local prefix="$1"
     [ -f "$W/probe-loop-$prefix.pid" ] && kill "$(cat "$W/probe-loop-$prefix.pid")" 2>/dev/null
@@ -1202,10 +1248,14 @@ doh_leak_analysis() { # <pcap> <router-ip> <lan-probe-prefix> <report file>: the
 }
 
 t_doh_leak_0005() {
+    local own
     doh_reboot_run leak "$W/leak-0005.pcap" 300 20 r reboot || return 1
     doh_leak_analysis "$W/leak-0005.pcap" "$(wan_addr)" leak "$W/doh-leak-own.txt" || return 1
+    own="$(sed -n 's/^own lookups of the router: \([0-9][0-9]*\).*/\1/p' "$W/doh-leak-own.txt")"
+    [ "${own:-0}" -eq 0 ] ||
+        { echo "the router's own lookups reached the ISP: $(grep '^own lookups' "$W/doh-leak-own.txt")"; return 1; }
     {
-        printf '0005: no LAN query at the ISP across the reboot\n'
+        printf '0005: no LAN query and no own lookup at the ISP across the reboot\n'
         printf '0005: %s bootstrap DNS queries, all for the four resolver host names\n' "$DOH_BOOTSTRAP_N"
         printf '0005: first SSH answer %s s after the reboot; first probe answered through DoH %s s later\n' \
             "$((DOH_SSH_T - DOH_REBOOT_T))" "$(( ${DOH_PROBE_T%.*} - DOH_SSH_T ))"
@@ -1354,7 +1404,9 @@ test_doh_group() {
     DOH_LAN_NAME="lan$(date +%s).probe.bench.example"
     check "a LAN client resolves through DoH and no plain DNS packet leaves for the ISP" \
         t_doh_lan_query "$DOH_LAN_NAME"
-    check "reboot with 0005: no LAN query at the ISP, bootstrap queries only for the four hosts, DoH answers again" \
+    check "a service restarted while dnsmasq is stopped sees only the local resolver" t_doh_jailed_resolver
+    if [ -f "$W/doh-jailed.txt" ]; then while IFS= read -r line; do info "jailed resolver: $line"; done < "$W/doh-jailed.txt"; fi
+    check "reboot with 0005: no LAN query and no own lookup at the ISP, bootstrap queries only for the four hosts, DoH answers again" \
         t_doh_leak_0005
     if [ -f "$W/doh-leak.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-leak.txt"; fi
     if [ -f "$W/doh-leak-own.txt" ]; then while IFS= read -r line; do info "0005 capture: $line"; done < "$W/doh-leak-own.txt"; fi
@@ -1585,8 +1637,12 @@ t_fwu_restored() {
 }
 
 t_fwu_no_leak() {
+    local own
     [ -s "$W/leak-sysupgrade.pcap" ] || { echo "no capture at $W/leak-sysupgrade.pcap"; return 1; }
-    doh_leak_analysis "$W/leak-sysupgrade.pcap" "$(wan_addr)" flash "$W/doh-flash-own.txt"
+    doh_leak_analysis "$W/leak-sysupgrade.pcap" "$(wan_addr)" flash "$W/doh-flash-own.txt" || return 1
+    own="$(sed -n 's/^own lookups of the router: \([0-9][0-9]*\).*/\1/p' "$W/doh-flash-own.txt")"
+    [ "${own:-0}" -eq 0 ] ||
+        { echo "the router's own lookups reached the ISP: $(grep '^own lookups' "$W/doh-flash-own.txt")"; return 1; }
 }
 
 test_update_group() {
@@ -1659,7 +1715,7 @@ EOS
     fi
     check "the packages are restored from the served repository and the router restarts" t_fwu_restore
     check "kmod-dummy, tree and the finished restore; luci-app-wol stays removed" t_fwu_restored
-    check "no LAN query reaches the ISP across the flash" t_fwu_no_leak
+    check "no DNS lookup of the router reaches the ISP across the flash" t_fwu_no_leak
     if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
     fwu_stop
     group_done Update
