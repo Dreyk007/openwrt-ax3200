@@ -62,8 +62,6 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  drivers/net/dsa/mt7530.h |  8 +++++
  2 files changed, 80 insertions(+), 3 deletions(-)
 
-diff --git a/drivers/net/dsa/mt7530.c b/drivers/net/dsa/mt7530.c
-index a479bd1..e27f1b5 100644
 --- a/drivers/net/dsa/mt7530.c
 +++ b/drivers/net/dsa/mt7530.c
 @@ -24,6 +24,9 @@
@@ -76,7 +74,7 @@ index a479bd1..e27f1b5 100644
  static struct mt753x_pcs *pcs_to_mt753x_pcs(struct phylink_pcs *pcs)
  {
  	return container_of(pcs, struct mt753x_pcs, pcs);
-@@ -887,10 +890,9 @@ static void mt7530_get_rmon_stats(struct dsa_switch *ds, int port,
+@@ -907,10 +910,9 @@ static void mt7530_get_rmon_stats(struct
  	*ranges = mt7530_rmon_ranges;
  }
  
@@ -89,7 +87,7 @@ index a479bd1..e27f1b5 100644
  	uint64_t data;
  
  	/* MIB counter doesn't provide a FramesTransmittedOK but instead
-@@ -932,6 +934,54 @@ static void mt7530_get_stats64(struct dsa_switch *ds, int port,
+@@ -952,6 +954,54 @@ static void mt7530_get_stats64(struct ds
  			       &storage->rx_crc_errors);
  }
  
@@ -144,7 +142,7 @@ index a479bd1..e27f1b5 100644
  static void mt7530_get_eth_ctrl_stats(struct dsa_switch *ds, int port,
  				      struct ethtool_eth_ctrl_stats *ctrl_stats)
  {
-@@ -3214,9 +3264,24 @@ mt753x_setup(struct dsa_switch *ds)
+@@ -3259,9 +3309,24 @@ mt753x_setup(struct dsa_switch *ds)
  			mt7530_free_irq(priv);
  	}
  
@@ -169,7 +167,7 @@ index a479bd1..e27f1b5 100644
  static int mt753x_get_mac_eee(struct dsa_switch *ds, int port,
  			      struct ethtool_keee *e)
  {
-@@ -3298,6 +3363,7 @@ static int mt7988_setup(struct dsa_switch *ds)
+@@ -3345,6 +3410,7 @@ static int mt7988_setup(struct dsa_switc
  const struct dsa_switch_ops mt7530_switch_ops = {
  	.get_tag_protocol	= mtk_get_tag_protocol,
  	.setup			= mt753x_setup,
@@ -177,7 +175,7 @@ index a479bd1..e27f1b5 100644
  	.preferred_default_local_cpu_port = mt753x_preferred_default_local_cpu_port,
  	.get_strings		= mt7530_get_strings,
  	.get_ethtool_stats	= mt7530_get_ethtool_stats,
-@@ -3422,6 +3488,9 @@ mt7530_probe_common(struct mt7530_priv *priv)
+@@ -3469,6 +3535,9 @@ mt7530_probe_common(struct mt7530_priv *
  	priv->ds->ops = &mt7530_switch_ops;
  	priv->ds->phylink_mac_ops = &mt753x_phylink_mac_ops;
  	mutex_init(&priv->reg_mutex);
@@ -187,8 +185,6 @@ index a479bd1..e27f1b5 100644
  	dev_set_drvdata(dev, priv);
  
  	return 0;
-diff --git a/drivers/net/dsa/mt7530.h b/drivers/net/dsa/mt7530.h
-index 03399e3..a7b4e17 100644
 --- a/drivers/net/dsa/mt7530.h
 +++ b/drivers/net/dsa/mt7530.h
 @@ -770,6 +770,7 @@ struct mt7530_fdb {

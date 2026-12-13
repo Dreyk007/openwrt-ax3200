@@ -18,11 +18,9 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  drivers/net/dsa/mt7530.h | 14 ++++++++
  2 files changed, 70 insertions(+), 14 deletions(-)
 
-diff --git a/drivers/net/dsa/mt7530.c b/drivers/net/dsa/mt7530.c
-index 6190ae6..0b50821 100644
 --- a/drivers/net/dsa/mt7530.c
 +++ b/drivers/net/dsa/mt7530.c
-@@ -33,24 +33,10 @@ static struct mt753x_pcs *pcs_to_mt753x_pcs(struct phylink_pcs *pcs)
+@@ -33,24 +33,10 @@ static struct mt753x_pcs *pcs_to_mt753x_
  static const struct mt7530_mib_desc mt7530_mib[] = {
  	MIB_DESC(1, 0x00, "TxDrop"),
  	MIB_DESC(1, 0x04, "TxCrcErr"),
@@ -47,7 +45,7 @@ index 6190ae6..0b50821 100644
  	MIB_DESC(1, 0xb0, "RxCtrlDrop"),
  	MIB_DESC(1, 0xb4, "RxIngressDrop"),
  	MIB_DESC(1, 0xb8, "RxArlDrop"),
-@@ -792,6 +778,61 @@ mt7530_get_sset_count(struct dsa_switch *ds, int port, int sset)
+@@ -812,6 +798,61 @@ mt7530_get_sset_count(struct dsa_switch
  	return ARRAY_SIZE(mt7530_mib);
  }
  
@@ -109,7 +107,7 @@ index 6190ae6..0b50821 100644
  static const struct ethtool_rmon_hist_range mt7530_rmon_ranges[] = {
  	{ 0, 64 },
  	{ 65, 127 },
-@@ -3216,6 +3257,7 @@ const struct dsa_switch_ops mt7530_switch_ops = {
+@@ -3263,6 +3304,7 @@ const struct dsa_switch_ops mt7530_switc
  	.get_strings		= mt7530_get_strings,
  	.get_ethtool_stats	= mt7530_get_ethtool_stats,
  	.get_sset_count		= mt7530_get_sset_count,
@@ -117,8 +115,6 @@ index 6190ae6..0b50821 100644
  	.get_rmon_stats		= mt7530_get_rmon_stats,
  	.get_eth_ctrl_stats	= mt7530_get_eth_ctrl_stats,
  	.set_ageing_time	= mt7530_set_ageing_time,
-diff --git a/drivers/net/dsa/mt7530.h b/drivers/net/dsa/mt7530.h
-index d49b6f0..fed122a 100644
 --- a/drivers/net/dsa/mt7530.h
 +++ b/drivers/net/dsa/mt7530.h
 @@ -412,6 +412,14 @@ enum mt7530_vlan_port_acc_frm {

@@ -20,11 +20,9 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  drivers/net/dsa/mt7530.c | 46 ++++++++++++++++++++++++++++++++++++++++
  1 file changed, 46 insertions(+)
 
-diff --git a/drivers/net/dsa/mt7530.c b/drivers/net/dsa/mt7530.c
-index 7e85ee1..a479bd1 100644
 --- a/drivers/net/dsa/mt7530.c
 +++ b/drivers/net/dsa/mt7530.c
-@@ -887,6 +887,51 @@ static void mt7530_get_rmon_stats(struct dsa_switch *ds, int port,
+@@ -907,6 +907,51 @@ static void mt7530_get_rmon_stats(struct
  	*ranges = mt7530_rmon_ranges;
  }
  
@@ -76,7 +74,7 @@ index 7e85ee1..a479bd1 100644
  static void mt7530_get_eth_ctrl_stats(struct dsa_switch *ds, int port,
  				      struct ethtool_eth_ctrl_stats *ctrl_stats)
  {
-@@ -3260,6 +3305,7 @@ const struct dsa_switch_ops mt7530_switch_ops = {
+@@ -3307,6 +3352,7 @@ const struct dsa_switch_ops mt7530_switc
  	.get_eth_mac_stats	= mt7530_get_eth_mac_stats,
  	.get_rmon_stats		= mt7530_get_rmon_stats,
  	.get_eth_ctrl_stats	= mt7530_get_eth_ctrl_stats,
