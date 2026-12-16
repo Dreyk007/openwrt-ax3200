@@ -271,12 +271,6 @@ return view.extend({
 	},
 
 	handleUpdate: function() {
-		const d = this.data;
-
-		if (d.download && d.download.state == 'ready' && d.download.tag == d.status.latest.tag &&
-		    d.download.sha256 == d.status.latest.sysupgrade.sha256)
-			return this.showConfirm(d);
-
 		return common.callDownload().then(L.bind(function(res) {
 			if (res && res.error)
 				return this.showError(common.downloadError(res));
@@ -292,14 +286,18 @@ return view.extend({
 	},
 
 	showDownload: function() {
-		const progress = E('p', { 'class': 'spinning' }, _('Downloading…'));
+		const progress = E('p', { 'class': 'spinning' }, _('Checking the release…'));
 		ui.showModal(_('Downloading the update'), [ progress ]);
 
 		const tick = L.bind(function() {
 			return common.callStatus().then(L.bind(function(data) {
 				const dl = data.download;
 				this.data = data;
-				if (dl && dl.state == 'downloading') {
+				if (dl && dl.checking) {
+					dom.content(progress, _('Checking the release…'));
+					window.setTimeout(tick, 1000);
+				}
+				else if (dl && dl.state == 'downloading') {
 					dom.content(progress, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size)));
 					window.setTimeout(tick, 1000);
 				}

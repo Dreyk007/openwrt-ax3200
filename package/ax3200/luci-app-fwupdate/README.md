@@ -88,6 +88,13 @@ stall) are curl's own limits, and its exit codes are mapped to the errors the pa
 | 23 | `space` (the check reports it as `response`) |
 | anything else, e.g. 1, a refused redirect | `response` |
 
+Before a download starts, `download()` reads `release.json` again and writes `download.json` with
+`checking: true` while it does. When the image of the same release was already downloaded and
+verified (same tag and SHA256, same upgrade method, `firmware.bin` still there), it writes the old
+`download.json` back as `ready` and returns without another download; otherwise it removes the old
+image and downloads again, or stops with `changed` when another release is the latest now or the
+upgrade method changed.
+
 ## Files
 
 Under `/tmp/fwupdate` (recreated per boot):
@@ -95,7 +102,7 @@ Under `/tmp/fwupdate` (recreated per boot):
 | File | Fields |
 |---|---|
 | `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes) |
-| `download.json` | `state` (`downloading`/`ready`/`error`), `tag`, `size`, `done`, `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
+| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `tag`, `size`, `done`, `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
 
 `/etc/fwupdate` is kept by sysupgrade (`/lib/upgrade/keep.d/luci-app-fwupdate`) and in every

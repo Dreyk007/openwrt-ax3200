@@ -49,6 +49,9 @@ msgstr ""
 msgid "Checking the connection to the package repositories…"
 msgstr ""
 
+msgid "Checking the release…"
+msgstr ""
+
 msgid "Close"
 msgstr ""
 
@@ -68,9 +71,6 @@ msgid "Downloading the update"
 msgstr ""
 
 msgid "Downloading: %s of %s MB"
-msgstr ""
-
-msgid "Downloading…"
 msgstr ""
 
 msgid "Firmware packages you removed are removed again"

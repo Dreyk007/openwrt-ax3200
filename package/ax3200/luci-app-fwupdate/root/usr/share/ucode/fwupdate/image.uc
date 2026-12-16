@@ -1,11 +1,12 @@
 // Downloads the sysupgrade image of the release the last check found: free-space test,
 // download with the same deadline, size and SHA256 checks, then the same acceptance checks as
 // LuCI's Backup / Flash Firmware page. Reads /tmp/fwupdate/status.json; writes download.json
-// and firmware.bin, and removes both on a failure.
+// and firmware.bin, and removes both on a failure. An image already downloaded and verified
+// for the release that release.json still names is reused without another download.
 
 'use strict';
 
-import { unlink, rename, stat, mkdir } from 'fs';
+import { unlink, rename, stat, mkdir, access } from 'fs';
 import { q, log, run, parse_json, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART } from 'fwupdate.common';
 import { check } from 'fwupdate.release';
 import { fetch, detail } from 'fwupdate.fetch';
@@ -24,6 +25,7 @@ function free_kb(dir) {
 
 export function download() {
 	const st = read_json(STATUS);
+	const old = read_json(DOWNLOAD);
 	const dl = { state: 'error', started: time() };
 	const fail = (error, d) => {
 		dl.error = error;
@@ -43,11 +45,12 @@ export function download() {
 
 	dl.tag = st.latest.tag;
 	dl.size = st.latest.sysupgrade.size;
-	unlink(IMAGE);
-	// the page shows the download from here on, also while release.json is read again
+	// the page shows that release.json is read again before the download starts
 	dl.state = 'downloading';
+	dl.checking = true;
 	write_json(DOWNLOAD, dl);
 	dl.state = 'error';
+	delete dl.checking;
 
 	// Install what the page showed: when another release is the latest now, or the same release
 	// with another upgrade method, the new status shows it and the download waits for another
@@ -55,23 +58,43 @@ export function download() {
 	// release turned "reset"). The same release may come with another image, so its new status
 	// counts.
 	if (check('release.dl') != 0) {
+		unlink(IMAGE);
 		const e = (read_json(STATUS) || {}).error || 'invalid';
 		return fail((e == 'network') ? 'network' : (e == 'invalid' || e == 'norepo') ? 'release' :
 			(e == 'tls' || e == 'response') ? e : 'http',
 			'release.json: ' + e + ((e == 'invalid' || e == 'norepo') ? '' : ': ' + detail()));
 	}
 	const cur = read_json(STATUS);
-	if (!cur || !cur.latest)
+	if (!cur || !cur.latest) {
+		unlink(IMAGE);
 		return fail('release');
-	if (cur.latest.tag != dl.tag)
+	}
+	if (cur.latest.tag != dl.tag) {
+		unlink(IMAGE);
 		return fail('changed', dl.tag + ' -> ' + cur.latest.tag);
-	if (cur.method == 'manual')
+	}
+	if (cur.method == 'manual') {
+		unlink(IMAGE);
 		return fail('manual');
-	if (cur.method != st.method)
+	}
+	if (cur.method != st.method) {
+		unlink(IMAGE);
 		return fail('changed', 'upgrade ' + st.method + ' -> ' + cur.method);
+	}
 
 	const img = cur.latest.sysupgrade;
 	dl.size = img.size;
+
+	// the image downloaded for this release is still the one release.json names
+	if (old && old.state == 'ready' && access(IMAGE) && old.tag == cur.latest.tag &&
+	    old.sha256 == img.sha256) {
+		old.state = 'ready';
+		delete old.checking;
+		write_json(DOWNLOAD, old);
+		log('reusing the verified image of ' + old.tag);
+		return 0;
+	}
+	unlink(IMAGE);
 
 	if (free_kb(DIR) < img.size / 1024 + SPARE_KB)
 		return fail('space');

@@ -52,6 +52,9 @@ msgstr "Проверяем наличие обновлений…"
 msgid "Checking the connection to the package repositories…"
 msgstr "Проверяем связь с репозиториями пакетов…"
 
+msgid "Checking the release…"
+msgstr "Проверяем сведения о версии…"
+
 msgid "Close"
 msgstr "Закрыть"
 
@@ -72,9 +75,6 @@ msgstr "Загрузка обновления"
 
 msgid "Downloading: %s of %s MB"
 msgstr "Загружено %s из %s МБ"
-
-msgid "Downloading…"
-msgstr "Загрузка…"
 
 msgid "Firmware packages you removed are removed again"
 msgstr "Удалённые вами пакеты прошивки снова удалены"
