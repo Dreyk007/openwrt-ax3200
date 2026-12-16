@@ -220,13 +220,15 @@ return view.extend({
 		/* without the settings the list of packages is not kept either */
 		const count = this.packages ? this.packages.count(this) : 0;
 		const pkgAllowed = keepAllowed && this.keep;
-		const keepPkgs = this.packages ? this.packages.keepInput(this, pkgAllowed) : '';
+		const keepPkgs = this.packages ? this.packages.keepInput(this, pkgAllowed && count > 0) : '';
 
 		/* a row of its own: the themes align .cbi-page-actions differently */
 		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
 			(st.method != 'manual') ? E('label', {}, [ keep, ' ', _('Keep settings') ]) : '',
-			(st.method != 'manual' && count) ? E('label', {
-				'title': pkgAllowed ? null : _('Without the settings the list of packages is not kept either.')
+			(st.method != 'manual' && this.packages) ? E('label', {
+				'title': count
+					? (pkgAllowed ? null : _('Without the settings the list of packages is not kept either.'))
+					: _('Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update.')
 			}, [ keepPkgs, ' ', _('Keep my packages (%d)').format(count) ]) : '',
 			E('button', {
 				'class': 'btn cbi-button cbi-button-action',

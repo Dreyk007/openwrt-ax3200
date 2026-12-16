@@ -163,6 +163,9 @@ msgstr "Список изменений не указан."
 msgid "Not installed"
 msgstr "Не установлены"
 
+msgid "Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update."
+msgstr "Пока сохранять нечего: вы не устанавливали и не удаляли пакеты. Пакеты, установленные позже, вернутся после обновления."
+
 msgid "Notice on the Overview page"
 msgstr "Уведомление на странице «Обзор»"
 

@@ -160,6 +160,9 @@ msgstr ""
 msgid "Not installed"
 msgstr ""
 
+msgid "Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update."
+msgstr ""
+
 msgid "Notice on the Overview page"
 msgstr ""
 
