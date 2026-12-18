@@ -34,6 +34,9 @@ The workflow [`.github/workflows/build-ax3200.yml`](.github/workflows/build-ax32
 * **Update from LuCI** — `auto`; `reset` if the release can only be installed without keeping the settings; `manual` if it has to be installed by hand (no update button). For `reset` and `manual` the notes (and optionally a link to the instructions) are shown on the router's update page;
 * **Runner image** — `ubuntu-26.04`, or `ubuntu-24.04` as a fallback.
 
+**Repository settings** (*Settings → Secrets and variables → Actions*):
+* secret `FWUPDATE_SIGN_KEY` — the key that signs the updater package of each release ([`luci-app-fwupdate/README.md`](package/ax3200/luci-app-fwupdate/README.md)); its public half must be in `CONFIG_FWUPDATE_PUBKEYS` of `ax3200.config`. Not set or not matching: the release goes out without the package and the routers keep the updater of their image.
+
 A full build takes about two hours on the 4-core runner; the source downloads (`dl/`) and the compiler cache (`.ccache`, `build.sh --ccache`) are kept between runs, so later builds are faster. If the build fails, its log is attached to the run as the `build-log` artifact.
 
 **Verifying a download.** The workflow signs a build provenance attestation for every published file ([`actions/attest`](https://github.com/actions/attest), Sigstore): it ties the file's SHA256 to the workflow run and the commit it was built from, and it is recorded in a public transparency log, so it cannot be produced for a file that this workflow did not build. The releases are immutable, so their files and tags cannot be replaced after publication either. Check a downloaded image with the [GitHub CLI](https://cli.github.com/):

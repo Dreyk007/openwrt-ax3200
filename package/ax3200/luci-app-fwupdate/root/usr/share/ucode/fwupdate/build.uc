@@ -23,6 +23,7 @@ export const repo = value.repo || '';
 export const id = value.id || '';
 export const protected_packages = (type(value.protected) == 'array') ? value.protected : [];
 export const features = (type(value.features) == 'object') ? value.features : {};
+export const api = (type(value.api) == 'int') ? value.api : 1;
 export const support = (type(value.support) == 'string') ? value.support : '';
 export const RELEASE = '/etc/' + id + '_release';
 

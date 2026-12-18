@@ -1,94 +1,98 @@
 'use strict';
 'require view';
-'require rpc';
-'require ui';
-'require poll';
-'require form';
-'require dom';
-'require fwupdate.common as common';
+/* BEGIN SELF_UPDATE */
+'require fwupdate.loader as loader';
+/* END SELF_UPDATE */
 
-/* The update page of this build. What it shares with the Overview notice is in
- * fwupdate/common.js; the parts of *Keep my packages* are in fwupdate/packages.js, loaded
- * only when build.json has features.packages. */
+/* The loader view of the update page of this build. It loads the active updater package's page
+ * module through the rpcd plugin and runs it on this view; on any failure up to the end of the
+ * first render it logs the reason to the browser console and runs the built-in page instead. */
 
-const MODULE_CHECKBOX_ID = 'widget.cbid.fwupdate.settings._module';
-const MODULE_SWITCH_ID = 'fwupdate-module-switch';
+const RESERVED = {
+	constructor: 1, load: 1, render: 1, addFooter: 1,
+	handleSave: 1, handleSaveApply: 1, handleReset: 1
+};
 
-function switchDescription() {
-	return _('Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand.');
+function errorText(err) {
+	if (!err)
+		return 'unknown error';
+	if (err.code)
+		return err.message ? err.code + ': ' + err.message : err.code;
+	return err.message || String(err);
 }
 
+function adopt(v, impl, fw_require, builtin, tag) {
+	v.fw_require = fw_require;
+	v.__fwimpl = impl;
+	v.__fwbuiltin = builtin;
+	v.__fwtag = tag || null;
+	const proto = Object.getPrototypeOf(impl);
+	if (!proto)
+		return;
+	Object.getOwnPropertyNames(proto).forEach(function(name) {
+		if (name in RESERVED)
+			return;
+		if (typeof impl[name] == 'function')
+			v[name] = impl[name].bind(v);
+	});
+}
+
+function loadBuiltinPage(v) {
+	return Promise.resolve(L.require('fwupdate.page')).then(function(impl) {
+		adopt(v, impl, function(name) { return L.require('fwupdate.' + name); }, true, null);
+	});
+}
+
+let loadPageImpl;
+
+/* BEGIN SELF_UPDATE */
+loadPageImpl = function(v) {
+	return loader.loadPage().then(function(res) {
+		adopt(v, res.impl, res.requireModule, false, res.tag);
+		console.info('fwupdate: page from updater package ' + res.tag);
+	}, function(err) {
+		if (!(err && err.code == 'builtin'))
+			console.warn('fwupdate: using the built-in page: ' + errorText(err));
+		return loadBuiltinPage(v);
+	});
+};
+/* END SELF_UPDATE */
+
+/* BEGIN BUILTIN_ONLY */
+loadPageImpl = function(v) {
+	return loadBuiltinPage(v);
+};
+/* END BUILTIN_ONLY */
+
 return view.extend({
-	/* a check first, unless the last one is fresh: the status then already says that it runs */
 	load: function() {
-		return L.resolveDefault(common.callCheck(common.CHECK_AGE), null)
-			.then(L.bind(function() {
-				return common.callStatus();
-			}, this))
-			.then(L.bind(function(status) {
-				this.data = status || {};
-				if (!common.feature(status, 'packages')) {
-					this.pkgs = null;
-					return null;
-				}
-				return L.require('fwupdate.packages').then(L.bind(function(p) {
-					this.packages = p;
-					return L.resolveDefault(common.callPackages(), null);
-				}, this)).then(L.bind(function(list) {
-					this.pkgs = (list && list.added) ? list : { added: [], removed: [] };
-				}, this));
-			}, this));
+		const v = this;
+		return loadPageImpl(v).then(function() {
+			return Promise.resolve(v.__fwimpl.load.call(v));
+		}).catch(function(err) {
+			if (v.__fwbuiltin)
+				throw err;
+			console.warn('fwupdate: using the built-in page: ' + errorText(err));
+			return loadBuiltinPage(v).then(function() {
+				return Promise.resolve(v.__fwimpl.load.call(v));
+			});
+		});
 	},
 
-	render: function() {
-		const name = (this.data.build && this.data.build.name) || '';
-		this.keep = true;
-		this.keepPackages = true;
-
-		if (this.data.off)
-			return this.renderOff(name);
-
-		const m = new form.Map('fwupdate');
-		const s = m.section(form.NamedSection, 'settings', 'settings', _('Settings'));
-		const view = this;
-		let o;
-
-		o = s.option(form.DummyValue, '_module', _('Build updates'), switchDescription());
-		o.renderWidget = function() { return view.moduleCheckbox(); };
-
-		o = s.option(form.Flag, 'enabled', _('Check for updates automatically'),
-			_('After every start of the router and then at the interval below. Nothing is installed without you.'));
-		o.default = '1';
-		o.rmempty = false;
-
-		o = s.option(form.ListValue, 'interval', _('Interval'));
-		o.value('24', _('once a day'));
-		o.value('168', _('once a week'));
-		o.value('720', _('once a month'));
-		o.default = '24';
-		o.depends('enabled', '1');
-
-		o = s.option(form.Flag, 'notify', _('Notice on the Overview page'),
-			_('Shows a notice on the Overview page when a new release is out.'));
-		o.default = '1';
-		o.rmempty = false;
-
-		return m.render().then(L.bind(function(mapNode) {
-			this.root = E('div', {}, [
-				E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
-				E('div', { 'class': 'cbi-map-descr' },
-					_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
-				common.supportLine(this.data.support) || '',
-				E('div', { 'id': 'fwupdate-asu' }),
-				E('div', { 'class': 'cbi-section' }, [ E('h3', _('Installed firmware')), E('div', { 'id': 'fwupdate-installed' }) ]),
-				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-packages' }),
-				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-release' }),
-				mapNode
-			]);
-			this.refresh();
-			poll.add(L.bind(this.pollStatus, this), 5);
-			return this.root;
-		}, this));
+	render: function(loaded) {
+		const v = this;
+		return Promise.resolve().then(function() {
+			return v.__fwimpl.render.call(v, loaded);
+		}).catch(function(err) {
+			if (v.__fwbuiltin)
+				throw err;
+			console.warn('fwupdate: using the built-in page: ' + errorText(err));
+			return loadBuiltinPage(v).then(function() {
+				return Promise.resolve(v.__fwimpl.load.call(v));
+			}).then(function() {
+				return Promise.resolve(v.__fwimpl.render.call(v));
+			});
+		});
 	},
 
 	/* the generic Save footer belongs to the settings form; off there is no form */
@@ -96,423 +100,5 @@ return view.extend({
 		if (this.data && this.data.off)
 			return E([]);
 		return this.super('addFooter', arguments);
-	},
-
-	node: function(id) {
-		return this.root.querySelector('#' + id);
-	},
-
-	refresh: function() {
-		/* like after flashing: wait for the router and load the page again */
-		if (common.rebootPending(this.data) && !this.rebootShown) {
-			this.rebootShown = true;
-			ui.showModal(_('Restarting the router'), [
-				E('p', { 'class': 'spinning' }, E('strong', _('Your packages are installed. The router restarts now.')))
-			]);
-			ui.awaitReconnect(window.location.host);
-		}
-		this.renderAsu();
-		this.renderInstalled();
-		this.renderPackages();
-		this.renderRelease();
-	},
-
-	/* the page while the module is off: no form, only the switch row and how to update by hand */
-	renderOff: function(name) {
-		this.root = E('div', {}, [
-			E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
-			E('div', { 'class': 'cbi-map-descr' },
-				_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
-			common.supportLine(this.data.support) || '',
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', _('Settings')),
-				this.switchRow()
-			]),
-			E('div', { 'class': 'alert-message' }, E('p', {}, [
-				_('Build updates are off. You can update the firmware by hand:'), ' ',
-				E('a', { 'href': L.url('admin/system/flash') }, _('System → Backup / Flash Firmware')),
-				'.'
-			]))
-		]);
-		poll.add(L.bind(this.pollStatus, this), 5);
-		return this.root;
-	},
-
-	switchRow: function() {
-		return E('div', { 'class': 'cbi-value' }, [
-			E('label', { 'class': 'cbi-value-title', 'for': MODULE_CHECKBOX_ID }, _('Build updates')),
-			E('div', { 'class': 'cbi-value-field' }, [
-				this.moduleCheckbox(),
-				E('div', { 'class': 'cbi-value-description' }, switchDescription())
-			])
-		]);
-	},
-
-	moduleCheckbox: function() {
-		const box = new ui.Checkbox(this.data.off ? '0' : '1', { id: MODULE_SWITCH_ID });
-		const node = box.render();
-		const input = node.querySelector('input[type="checkbox"]');
-		const label = node.querySelector('label[for]');
-		input.id = MODULE_CHECKBOX_ID;
-		if (label)
-			label.setAttribute('for', MODULE_CHECKBOX_ID);
-		input.addEventListener('change', ui.createHandlerFn(this, 'handleSwitch'));
-		this.switchBox = input;
-		return node;
-	},
-
-	handleSwitch: function(ev) {
-		const box = ev.target;
-		if (box.checked)
-			return this.switchOn(box);
-		return this.askTurnOff();
-	},
-
-	switchOn: function(box) {
-		return common.callModule(true).then(L.bind(function(res) {
-			if (res && res.result == 'ok')
-				return window.location.reload();
-			box.checked = false;
-			return this.showError(_('The switch could not be changed. Try again.'));
-		}, this));
-	},
-
-	setSwitchChecked: function(on) {
-		if (this.switchBox)
-			this.switchBox.checked = on;
-	},
-
-	askTurnOff: function() {
-		const pk = this.data.packages;
-		const notFinished = !!(pk && (pk.state == 'pending' || pk.state == 'waiting' || pk.state == 'failed' || pk.state == 'partial'));
-		const missing = (notFinished && this.packages) ? this.packages.notBack(this) : [];
-		ui.showModal(_('Turn off build updates?'), [
-			E('p', _('The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted.')),
-			(notFinished && missing.length) ? E('div', { 'class': 'alert-message warning' },
-				E('p', _('Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards.').format(missing.join(', ')))) : '',
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, 'switchOffCancel') }, _('Cancel')), ' ',
-				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'doTurnOff') }, _('Turn off'))
-			])
-		]);
-	},
-
-	switchOffCancel: function() {
-		ui.hideModal();
-		this.setSwitchChecked(true);
-	},
-
-	doTurnOff: function() {
-		return common.callModule(false).then(L.bind(function(res) {
-			if (res && res.result == 'ok')
-				return window.location.reload();
-			ui.hideModal();
-			this.setSwitchChecked(true);
-			if (res && res.error == 'busy')
-				return this.showBusy();
-			return this.showError(_('The switch could not be changed. Try again.'));
-		}, this));
-	},
-
-	showBusy: function() {
-		ui.showModal(_('Build updates'), [
-			E('p', _('A check, a download or the installation of your packages is running. Try again when it has finished.')),
-			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
-		]);
-	},
-
-	/* redraw only on a change, so that a button is not replaced under the pointer */
-	pollStatus: function() {
-		return common.callStatus().then(L.bind(function(data) {
-			if (JSON.stringify(data) == JSON.stringify(this.data))
-				return;
-			if (!!data.off != !!this.data.off) {
-				window.location.reload();
-				return;
-			}
-			if (data.off)
-				return;
-			this.data = data;
-			this.refresh();
-		}, this));
-	},
-
-	renderAsu: function() {
-		const d = this.data;
-		dom.content(this.node('fwupdate-asu'), d.asu ? E('div', { 'class': 'alert-message warning' }, [
-			E('p', _('Attended Sysupgrade is installed. It offers official OpenWrt firmware, which does not include the changes of this build. Update this build on this page.')),
-			d.asu_alerts ? E('button', {
-				'class': 'btn cbi-button',
-				'click': ui.createHandlerFn(this, function() {
-					return common.callAsuOff().then(L.bind(this.pollStatus, this));
-				})
-			}, _('Turn off its update notices')) : ''
-		]) : null);
-	},
-
-	renderInstalled: function() {
-		const d = this.data, st = d.status, inst = d.installed;
-		const row = function(title, value) {
-			return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, title), E('td', { 'class': 'td left' }, value) ]);
-		};
-		let last = _('not yet');
-
-		if (d.checking)
-			last = _('checking…');
-		else if (st && st.checked)
-			last = common.fmtTime(st.checked) + (st.error ? ' · ' + _('failed: %s').format(common.checkError(st.error)) : '');
-
-		dom.content(this.node('fwupdate-installed'), [
-			E('table', { 'class': 'table' }, [
-				row(_('Release'), inst.release || _('local build')),
-				row(_('Last check'), last),
-				(st && st.error && st.success) ? row(_('Last successful check'), common.fmtTime(st.success)) : ''
-			]),
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'disabled': d.checking ? '' : null,
-				'click': ui.createHandlerFn(this, 'handleCheck')
-			}, _('Check now'))
-		]);
-	},
-
-	renderRelease: function() {
-		const d = this.data, st = d.status;
-		const node = this.node('fwupdate-release');
-
-		/* what the last check found may be outdated: no button until the check has ended */
-		if (d.checking) {
-			dom.content(node, [ E('h3', _('Updates')), E('p', { 'class': 'spinning' }, _('Checking for updates…')) ]);
-			return;
-		}
-
-		if (!st || !st.latest) {
-			dom.content(node, null);
-			return;
-		}
-
-		const latest = st.latest;
-		const skipped = (d.settings.skip == latest.tag);
-		const items = [ E('h3', _('Updates')) ];
-
-		if (!st.update && !st.local) {
-			items.push(E('p', _('This is the latest release: %s.').format(latest.tag)));
-			dom.content(node, items);
-			return;
-		}
-
-		items.push(E('p', [
-			E('strong', (st.local ? _('Latest release: %s') : _('New release: %s')).format(latest.tag)),
-			' · ', common.fmtDate(latest.date), ' · ',
-			E('a', { 'href': latest.url, 'target': '_blank', 'rel': 'noreferrer' }, _('release page on GitHub'))
-		]));
-
-		if (st.local)
-			items.push(E('p', _('This firmware was built locally, so the router cannot tell whether this release is newer.')));
-
-		if (st.method != 'auto') {
-			items.push(E('div', { 'class': 'alert-message warning' }, [
-				E('p', {}, E('strong', (st.method == 'manual')
-					? _('This update cannot be installed with the button below.')
-					: _('This update can only be installed without keeping the settings.'))),
-				E('div', {}, st.releases.filter(function(r) { return r.upgrade != 'auto'; }).map(function(r) {
-					return E('p', [
-						E('strong', r.tag + ': '), common.noteText(r), ' ',
-						r.note_url ? E('a', { 'href': r.note_url, 'target': '_blank', 'rel': 'noreferrer' }, _('Instructions')) : ''
-					]);
-				}))
-			]));
-		}
-
-		/* a heading per release only when the update spans several */
-		st.releases.forEach(function(r) {
-			if (st.releases.length > 1)
-				items.push(E('p', { 'style': 'margin:.8em 0 .2em' }, E('strong', r.tag + ' · ' + common.fmtDate(r.date))));
-			items.push(r.changes.length ? E('ul', { 'style': common.LIST_STYLE }, r.changes.map(function(c) {
-				return E('li', c.subject);
-			})) : E('p', _('No list of changes.')));
-		});
-
-		const dl = d.download;
-		if (dl && dl.state == 'downloading' && dl.tag == latest.tag)
-			items.push(E('p', { 'class': 'spinning' }, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size))));
-
-		if (skipped)
-			items.push(E('p', _('You chose to skip this release: the Overview page does not show it.')));
-
-		/* a release marked reset cannot keep the settings */
-		const keepAllowed = (st.method != 'reset');
-		const keep = E('input', {
-			'type': 'checkbox',
-			'checked': (keepAllowed && this.keep) ? '' : null,
-			'disabled': keepAllowed ? null : '',
-			'change': L.bind(function(ev) { this.keep = ev.target.checked; this.renderRelease(); }, this)
-		});
-
-		/* without the settings the list of packages is not kept either */
-		const count = this.packages ? this.packages.count(this) : 0;
-		const pkgAllowed = keepAllowed && this.keep;
-		const keepPkgs = this.packages ? this.packages.keepInput(this, pkgAllowed && count > 0) : '';
-
-		/* a row of its own: the themes align .cbi-page-actions differently */
-		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
-			(st.method != 'manual') ? E('label', {}, [ keep, ' ', _('Keep settings') ]) : '',
-			(st.method != 'manual' && this.packages) ? E('label', {
-				'title': count
-					? (pkgAllowed ? null : _('Without the settings the list of packages is not kept either.'))
-					: _('Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update.')
-			}, [ keepPkgs, ' ', _('Keep my packages (%d)').format(count) ]) : '',
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'disabled': (st.method == 'manual') ? '' : null,
-				'click': ui.createHandlerFn(this, 'handleUpdate')
-			}, _('Update now')), ' ',
-			st.update ? E('button', {
-				'class': 'btn cbi-button',
-				'click': ui.createHandlerFn(this, 'handleSkip', skipped ? '' : latest.tag)
-			}, skipped ? _('Show this release again') : _('Skip this release')) : ''
-		]));
-
-		/* only while the packages are kept */
-		if (st.method != 'manual' && count && pkgAllowed && this.keepPackages)
-			items.push(this.packages.details(this));
-
-		dom.content(node, items);
-	},
-
-	renderPackages: function() {
-		const pk = this.data.packages;
-		const node = this.node('fwupdate-packages');
-
-		if (!this.packages || !pk || pk.state == 'requested') {
-			dom.content(node, null);
-			node.style.display = 'none';
-			return;
-		}
-		node.style.display = '';
-		dom.content(node, this.packages.render(this));
-	},
-
-	handleCheck: function() {
-		return common.callCheck().then(L.bind(function() {
-			this.data.checking = true;
-			this.refresh();
-		}, this));
-	},
-
-	handleSkip: function(tag) {
-		return common.callSkip(tag).then(L.bind(this.pollStatus, this));
-	},
-
-	handleUpdate: function() {
-		return common.callDownload().then(L.bind(function(res) {
-			if (res && res.error)
-				return this.showError(common.downloadError(res));
-			return this.showDownload();
-		}, this));
-	},
-
-	showError: function(text) {
-		ui.showModal(_('Update'), [
-			E('p', text),
-			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
-		]);
-	},
-
-	showDownload: function() {
-		const progress = E('p', { 'class': 'spinning' }, _('Checking the release…'));
-		ui.showModal(_('Downloading the update'), [ progress ]);
-
-		const tick = L.bind(function() {
-			return common.callStatus().then(L.bind(function(data) {
-				const dl = data.download;
-				this.data = data;
-				if (dl && dl.checking) {
-					dom.content(progress, _('Checking the release…'));
-					window.setTimeout(tick, 1000);
-				}
-				else if (dl && dl.state == 'downloading') {
-					dom.content(progress, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size)));
-					window.setTimeout(tick, 1000);
-				}
-				else if (dl && dl.state == 'ready') {
-					this.showConfirm(data);
-				}
-				else {
-					this.showError(dl ? common.downloadError(dl) : _('Unknown error'));
-				}
-				this.refresh();
-			}, this));
-		}, this);
-
-		window.setTimeout(tick, 1000);
-	},
-
-	/* the choice of "Keep settings" next to the button, unless the release or the image rule it out */
-	showConfirm: function(d) {
-		const st = d.status, dl = d.download;
-		const keep = this.keep && st.method != 'reset' && dl.allow_backup !== false;
-		let why = '';
-
-		if (st.method == 'reset')
-			why = st.releases.filter(function(r) { return r.upgrade == 'reset'; }).map(common.noteText).join(' ');
-		else if (this.keep && dl.allow_backup === false)
-			why = _('This firmware cannot keep the current settings.');
-
-		const packages = keep && this.keepPackages && this.packages && this.packages.count(this) > 0;
-
-		ui.showModal(_('Update to %s').format(st.latest.tag), [
-			keep ? E('p', _('The settings are kept.')) : E('div', {}, [
-				why ? E('p', why) : '',
-				E('p', { 'class': 'alert-message warning' },
-					_('Without the settings the router starts as after a reset: address 192.168.1.1, no password, Wi-Fi password 12345678.'))
-			]),
-			...(this.packages ? this.packages.confirmExtras(this, packages) : []),
-			E('p', {}, E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleBackup') }, _('Download a backup of the settings'))),
-			E('p', _('Do not unplug the router while it installs the update.')),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
-				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
-					'click': ui.createHandlerFn(this, function() {
-						return this.doUpgrade(keep, packages);
-					})
-				}, _('Install'))
-			])
-		]);
-	},
-
-	/* the same as Backup / Flash Firmware -> Generate archive, with the current list of packages */
-	handleBackup: function(ev) {
-		const parent = ev.currentTarget.parentNode;
-		return L.resolveDefault(common.callPackagesSave(), null).then(function() {
-			const form = E('form', {
-				'method': 'post',
-				'action': L.env.cgi_base + '/cgi-backup',
-				'enctype': 'application/x-www-form-urlencoded'
-			}, E('input', { 'type': 'hidden', 'name': 'sessionid', 'value': rpc.getSessionID() }));
-
-			parent.appendChild(form);
-			form.submit();
-			form.parentNode.removeChild(form);
-		});
-	},
-
-	doUpgrade: function(keep, packages) {
-		return common.callUpgrade(keep, packages).then(L.bind(function(res) {
-			if (res && res.error == 'packages')
-				return this.showError(_('The list of packages could not be saved.'));
-			if (!res || res.error)
-				return this.showError(_('The update could not be started. Try again.'));
-
-			ui.showModal(_('Installing the update'), [
-				E('p', { 'class': 'spinning' }, _('The router is installing the update. Do not unplug it.'))
-			]);
-
-			if (res.keep)
-				ui.awaitReconnect(window.location.host);
-			else
-				ui.awaitReconnect(window.location.host, '192.168.1.1', 'openwrt.lan');
-		}, this));
 	}
 });

@@ -8,7 +8,7 @@
 
 import { readfile, stat, access, unlink, popen } from 'fs';
 import { cursor } from 'uci';
-import { read_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
+import { read_json, q, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
 import { name as build_name, features, installed, support as build_support } from 'fwupdate.build';
 import { is_off, turn_off, turn_on } from 'fwupdate.onoff';
 
@@ -75,6 +75,66 @@ function support() {
 	return build_support || '';
 }
 
+// the updater package state for status; null without the feature or while off
+function updater_status() {
+	if (!features.self_update || is_off())
+		return null;
+	const st = read_json(DIR + '/updater.json');
+	const state = (type(st) == 'object') ? st : {};
+	const bad = read_json(features.cache ? '/usr/lib/fwupdate/bad.json' : DIR + '/bad.json');
+	const marks = (type(bad) == 'object') ? bad : {};
+	const m = read_json(DIR + '/updater/manifest.json');
+	let active = null;
+	if (type(m) == 'object' && type(m.tag) == 'string' && state.active == m.tag &&
+	    !(m.tag in marks))
+		active = m.tag;
+	const badlist = [];
+	for (let t in keys(marks))
+		push(badlist, t);
+	return {
+		active: active,
+		image: installed().release || '',
+		error: (type(state.error) == 'string') ? state.error : null,
+		bad: sort(badlist)
+	};
+}
+
+// the source of a file of the active updater package under htdocs/ or i18n/
+function package_source(path) {
+	if (type(path) != 'string' || !path ||
+	    (index(path, 'htdocs/') != 0 && index(path, 'i18n/') != 0) ||
+	    match(path, /[[:space:][:cntrl:]]/) || match(path, /\.\./))
+		return { error: 'builtin' };
+	const m = read_json(DIR + '/updater/manifest.json');
+	if (type(m) != 'object' || type(m.tag) != 'string' || type(m.files) != 'object' ||
+	    !(path in m.files))
+		return { error: 'builtin' };
+	const s = readfile(DIR + '/updater/' + path);
+	if (s == null)
+		return { error: 'builtin' };
+	return { tag: m.tag, source: s };
+}
+
+// runs the rpc command through the launcher; the launcher's deadline bounds the package code
+function call_rpc(method, args) {
+	const cmd = '/usr/libexec/fwupdate rpc ' + q((type(method) == 'string') ? method : '') + ' ' +
+		q(sprintf('%J', (type(args) == 'object') ? args : {}));
+	const p = popen(cmd + ' 2>/dev/null');
+	if (!p)
+		return { error: 'call' };
+	const out = p.read('all') || '';
+	const rc = p.close();
+	if (rc != 0)
+		return { error: 'call' };
+	try {
+		const a = json(out);
+		return (a != null) ? a : { error: 'call' };
+	}
+	catch (e) {
+		return { error: 'call' };
+	}
+}
+
 function status() {
 	if (is_off())
 		return { off: true, installed: installed(), build: { name: build_name, features: features },
@@ -88,7 +148,7 @@ function status() {
 		if (time() - dl.started >= STALE)
 			dl.state = 'error', dl.error = 'stalled';
 	}
-	return {
+	const res = {
 		off: false,
 		installed: installed(),
 		build: { name: build_name, features: features },
@@ -107,6 +167,10 @@ function status() {
 		// the time of the last boot: whether the restart after a restore has happened yet
 		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1]
 	};
+	const us = updater_status();
+	if (us != null)
+		res.updater = us;
+	return res;
 }
 
 // max_age: no new check while the last one succeeded at most this many seconds ago; the age is
@@ -213,6 +277,11 @@ function only_on(fn) {
 	return (req) => is_off() ? { error: 'off' } : fn(req);
 }
 
+// source and call: disabled without the self-update feature, off while the module is off
+function feature_on(fn) {
+	return (req) => !features.self_update ? { error: 'disabled' } : (is_off() ? { error: 'off' } : fn(req));
+}
+
 const methods = {
 	status: { call: () => status() },
 	module: {
@@ -244,7 +313,17 @@ const methods = {
 		args: { tag: '' },
 		call: only_on((req) => skip(req.args.tag))
 	},
-	asu_off: { call: only_on(() => asu_off()) }
+	asu_off: { call: only_on(() => asu_off()) },
+	// the source of a page or notice file of the active updater package
+	source: {
+		args: { path: '' },
+		call: feature_on((req) => package_source(req.args.path))
+	},
+	// a method of the active updater package's command code
+	call: {
+		args: { method: '', args: {} },
+		call: feature_on((req) => call_rpc(req.args.method, req.args.args))
+	}
 };
 
 return { 'luci.fwupdate': methods };

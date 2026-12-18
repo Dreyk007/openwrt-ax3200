@@ -1,0 +1,57 @@
+# Trial run of the updater package signing: build, sign and verify the package of a test tag
+# without building the firmware and without creating a tag or a release. Run it manually:
+# Actions -> "Test signing the updater package" -> Run workflow, after FWUPDATE_SIGN_KEY and
+# the public keys in ax3200.config are in place.
+name: Test signing the updater package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Test release tag (v<OpenWrt version>-ax3200-r<number>)'
+        required: true
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fwupdate-sign-test
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sign:
+    name: Build and verify the updater package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Build and verify the updater package
+        id: updater
+        env:
+          FWUPDATE_SIGN_KEY: ${{ secrets.FWUPDATE_SIGN_KEY }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ax3200-r[0-9]+$ ]]; then
+            echo "::error::Tag $TAG does not look like v<OpenWrt version>-ax3200-r<number>"
+            exit 1
+          fi
+          out="fwupdate-$TAG.tar.gz"
+          .github/scripts/fwupdate-package.sh "$TAG" "$out" ax3200.config
+          if [ ! -s "$out" ]; then
+            echo "::error::No updater package was built; see the warning above"
+            exit 1
+          fi
+
+      - name: Upload the updater package
+        uses: actions/upload-artifact@v7
+        with:
+          name: fwupdate-${{ inputs.tag }}
+          path: fwupdate-${{ inputs.tag }}.tar.gz
+          retention-days: 3

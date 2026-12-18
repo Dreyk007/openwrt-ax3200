@@ -9,7 +9,7 @@
 
 import { readfile, unlink, mkdir } from 'fs';
 import { cursor } from 'uci';
-import { log, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART } from 'fwupdate.common';
+import { log, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON } from 'fwupdate.common';
 import { installed, github, tag_key, later } from 'fwupdate.build';
 import { fetch, detail } from 'fwupdate.fetch';
 
@@ -70,10 +70,13 @@ export function check(tmp) {
 				st[k] = old[k];
 		const st_err = (err == 'stalled') ? 'network' : (err == 'space') ? 'response' : err;
 		st.error = st_err || 'invalid';
+		unlink(RELEASE_JSON);
 		write_json(STATUS, st);
 		log('check failed: ' + st.error + ((err && err != 'norepo') ? ' (' + detail() + ')' : ''));
 		return (st_err == 'network' || st_err == 'tls') ? 2 : 1;
 	}
+
+	write_json(RELEASE_JSON, rel);
 
 	const ikey = tag_key(st.installed.release);
 	const lkey = tag_key(rel.tag);

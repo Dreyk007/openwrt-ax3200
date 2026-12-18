@@ -45,16 +45,45 @@ config FWUPDATE_SUPPORT_URL
 	help
 	  The project's support page, shown as one line on the update page until a
 	  release.json names another one. Empty: no line.
+
+config FWUPDATE_SELF_UPDATE
+	bool "Updater takes the signed package of new releases"
+	default y
+	help
+	  The router takes the updater package of a new release, checks its signature
+	  and file hashes and runs its code instead of the built-in copy. Off: the
+	  image installs no self-update module, no keys and no loader, and the
+	  launchers and the page use the built-in code only.
+
+config FWUPDATE_CACHE
+	bool "Keep the verified updater package across reboots"
+	default y
+	depends on FWUPDATE_SELF_UPDATE
+	help
+	  The verified updater package is kept in the overlay and checked again at
+	  boot, so a reboot without a connection keeps the active package. Off: the
+	  package lives in /tmp only and a reboot returns to the built-in code.
+
+config FWUPDATE_PUBKEYS
+	string "Public keys of the updater package"
+	default ""
+	help
+	  At most two public keys (working and spare), separated by spaces, each the
+	  base64 line of a usign -G .pub file. Empty: a warning, the image accepts no
+	  updater package and runs its built-in code.
 endef
 
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Dreyk <dreyksmail@gmail.com>
+PKG_BUILD_DEPENDS:=usign/host
 # A change of one of the build values reruns the prepare step (which writes build.json into
 # the prepared tree) and rebuilds the package; luci.mk appends its own list to the second one.
 PKG_PREPARED_DEPENDS:=CONFIG_FWUPDATE_NAME CONFIG_FWUPDATE_ID \
-	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL
+	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL \
+	CONFIG_FWUPDATE_SELF_UPDATE CONFIG_FWUPDATE_CACHE CONFIG_FWUPDATE_PUBKEYS
 PKG_CONFIG_DEPENDS:=CONFIG_FWUPDATE_NAME CONFIG_FWUPDATE_ID \
-	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL
+	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL \
+	CONFIG_FWUPDATE_SELF_UPDATE CONFIG_FWUPDATE_CACHE CONFIG_FWUPDATE_PUBKEYS
 
 # The build values /usr/share/fwupdate/build.json that the updater reads at run time, written
 # into the prepared root tree right after luci.mk copied it (Build/Prepare/<name> is its hook);
@@ -67,7 +96,14 @@ ifneq ($(FWUPDATE_PROT_JSON),)
 FWUPDATE_PROT_JSON:=$(patsubst %,\"%\",$(subst $(space),$(comma),$(FWUPDATE_PROT_JSON)))
 endif
 FWUPDATE_FEAT_PACKAGES:=$(if $(filter y,$(call qstrip,$(CONFIG_FWUPDATE_PACKAGES))),true,false)
+FWUPDATE_FEAT_SELF:=$(if $(filter y,$(call qstrip,$(CONFIG_FWUPDATE_SELF_UPDATE))),true,false)
+FWUPDATE_FEAT_CACHE:=$(if $(filter y,$(call qstrip,$(CONFIG_FWUPDATE_CACHE))),true,false)
+ifeq ($(FWUPDATE_FEAT_SELF),false)
+FWUPDATE_FEAT_CACHE:=false
+endif
 FWUPDATE_SUPPORT:=$(call qstrip,$(CONFIG_FWUPDATE_SUPPORT_URL))
+FWUPDATE_USIGN:=$(STAGING_DIR_HOST)/bin/usign
+FWUPDATE_PUBKEYS_VAL:=$(call qstrip,$(CONFIG_FWUPDATE_PUBKEYS))
 
 define Build/Prepare/luci-app-fwupdate
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)/root/usr/share/fwupdate
@@ -77,17 +113,56 @@ define Build/Prepare/luci-app-fwupdate
 		echo "luci-app-fwupdate: FWUPDATE_ID (CONFIG_FWUPDATE_ID) may only contain letters, digits and _." >&2; exit 1; }
 	@[ -z "$(FWUPDATE_SUPPORT)" ] || printf '%s' "$(FWUPDATE_SUPPORT)" | grep -Eq '^https://[^[:space:]]+$$$$' || { \
 		echo "luci-app-fwupdate: FWUPDATE_SUPPORT_URL (CONFIG_FWUPDATE_SUPPORT_URL) must be empty or an https:// URL." >&2; exit 1; }
-	printf '{"name":"%s","id":"%s","protected":[%s],"features":{"packages":%s},"support":"%s"}\n' \
+	printf '{"name":"%s","id":"%s","protected":[%s],"api":1,"features":{"packages":%s,"self_update":%s,"cache":%s},"support":"%s"}\n' \
 		"$(call qstrip,$(CONFIG_FWUPDATE_NAME))" "$(call qstrip,$(CONFIG_FWUPDATE_ID))" \
-		"$(FWUPDATE_PROT_JSON)" "$(FWUPDATE_FEAT_PACKAGES)" "$(FWUPDATE_SUPPORT)" \
+		"$(FWUPDATE_PROT_JSON)" "$(FWUPDATE_FEAT_PACKAGES)" "$(FWUPDATE_FEAT_SELF)" "$(FWUPDATE_FEAT_CACHE)" "$(FWUPDATE_SUPPORT)" \
 		> $(PKG_BUILD_DIR)/root/usr/share/fwupdate/build.json
 ifeq ($(FWUPDATE_FEAT_PACKAGES),false)
 	rm -f $(PKG_BUILD_DIR)/root/usr/libexec/fwupdate-packages \
 	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/packages.uc \
-	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/packages_api.uc \
+	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/cli_packages.uc \
+	      $(PKG_BUILD_DIR)/root/usr/share/fwupdate/cmd/fwupdate-packages.uc \
 	      $(PKG_BUILD_DIR)/htdocs/luci-static/resources/fwupdate/packages.js \
 	      $(PKG_BUILD_DIR)/root/etc/uci-defaults/90-fwupdate-packages \
 	      $(PKG_BUILD_DIR)/root/lib/upgrade/keep.d/luci-app-fwupdate
+endif
+ifeq ($(FWUPDATE_FEAT_SELF),true)
+	sed -i '/BEGIN BUILTIN_ONLY/,/END BUILTIN_ONLY/d' \
+		$(PKG_BUILD_DIR)/htdocs/luci-static/resources/view/system/fwupdate.js \
+		$(PKG_BUILD_DIR)/htdocs/luci-static/resources/view/status/include/05_fwupdate.js
+else
+	sed -i '/BEGIN SELF_UPDATE/,/END SELF_UPDATE/d' \
+		$(PKG_BUILD_DIR)/htdocs/luci-static/resources/view/system/fwupdate.js \
+		$(PKG_BUILD_DIR)/htdocs/luci-static/resources/view/status/include/05_fwupdate.js
+	rm -f $(PKG_BUILD_DIR)/htdocs/luci-static/resources/fwupdate/loader.js \
+	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/selfupdate.uc
+	rm -rf $(PKG_BUILD_DIR)/root/usr/share/fwupdate/keys
+endif
+ifeq ($(FWUPDATE_FEAT_SELF),true)
+	@set -e; keys='$(FWUPDATE_PUBKEYS_VAL)'; \
+	if [ -z "$$$$keys" ]; then \
+		echo "WARNING: luci-app-fwupdate: FWUPDATE_PUBKEYS (CONFIG_FWUPDATE_PUBKEYS) is empty; the image accepts no updater package and runs its built-in code." >&2; \
+	else \
+		set -- $$$$keys; \
+		if [ $$$$# -gt 2 ]; then \
+			echo "luci-app-fwupdate: FWUPDATE_PUBKEYS (CONFIG_FWUPDATE_PUBKEYS) holds more than two keys." >&2; exit 1; \
+		fi; \
+		keydir=$(PKG_BUILD_DIR)/root/usr/share/fwupdate/keys; \
+		mkdir -p "$$$$keydir"; \
+		tmp=$(PKG_BUILD_DIR)/.fwupdate-key.pub; \
+		for k in "$$$$@"; do \
+			case "$$$$k" in \
+			''|*[!A-Za-z0-9+/=]*) echo "luci-app-fwupdate: FWUPDATE_PUBKEYS (CONFIG_FWUPDATE_PUBKEYS) contains an invalid key." >&2; rm -f "$$$$tmp"; exit 1 ;; \
+			esac; \
+			printf 'untrusted comment: fwupdate\n%s\n' "$$$$k" > "$$$$tmp"; \
+			fp=$$$$("$(FWUPDATE_USIGN)" -F -p "$$$$tmp") || { \
+				echo "luci-app-fwupdate: FWUPDATE_PUBKEYS (CONFIG_FWUPDATE_PUBKEYS) contains an invalid key." >&2; rm -f "$$$$tmp"; exit 1; }; \
+			printf '%s' "$$$$fp" | grep -Eq '^[0-9a-f]+$$$$' || { \
+				echo "luci-app-fwupdate: FWUPDATE_PUBKEYS (CONFIG_FWUPDATE_PUBKEYS) contains an invalid key." >&2; rm -f "$$$$tmp"; exit 1; }; \
+			cp "$$$$tmp" "$$$$keydir/$$$$fp"; \
+		done; \
+		rm -f "$$$$tmp"; \
+	fi
 endif
 endef
 

@@ -56,6 +56,8 @@ def main():
     p.add_argument('--support-url', default=None,
                    help='the support link in release.json; empty hides the line; '
                         'not given: no support field')
+    p.add_argument('--updater', default=None,
+                   help='the updater package fwupdate-<tag>.tar.gz of this release')
     a = p.parse_args()
 
     if not re.fullmatch(TAG_ID_RE, a.id):
@@ -69,6 +71,8 @@ def main():
     if (a.support_url is not None and a.support_url != '' and
             not re.fullmatch(r'https://\S+', a.support_url)):
         sys.exit(f'unexpected support url {a.support_url!r}')
+    if a.updater is not None and not os.path.isfile(a.updater):
+        sys.exit(f'no updater package at {a.updater!r}')
 
     date = a.date or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     name = os.path.basename(a.image)
@@ -107,6 +111,13 @@ def main():
         },
         'releases': releases[:KEEP_RELEASES],
     }
+    if a.updater is not None:
+        info['updater'] = {
+            'tag': a.tag,
+            'url': f'{a.repo_url}/releases/download/{a.tag}/fwupdate-{a.tag}.tar.gz',
+            'size': os.path.getsize(a.updater),
+            'sha256': sha256(a.updater),
+        }
     if a.support_url is not None:
         info['support'] = {'url': a.support_url}
     json.dump(info, sys.stdout, ensure_ascii=False, indent=1)

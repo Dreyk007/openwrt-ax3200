@@ -334,6 +334,9 @@ msgstr "Обновить сейчас"
 msgid "Update to %s"
 msgstr "Обновление до %s"
 
+msgid "Updater"
+msgstr "Апдейтер"
+
 msgid "Updates"
 msgstr "Обновления"
 
@@ -373,6 +376,9 @@ msgstr "После обновления ваши пакеты установит
 msgid "Your packages could not be installed."
 msgstr "Ваши пакеты установить не удалось."
 
+msgid "built-in"
+msgstr "встроенный"
+
 msgid "checking…"
 msgstr "идёт проверка…"
 
@@ -387,6 +393,9 @@ msgstr "не удалось удалить"
 
 msgid "failed: %s"
 msgstr "ошибка: %s"
+
+msgid "from %s"
+msgstr "из %s"
 
 msgid "kept, because not every package could be installed"
 msgstr "оставлен, потому что установить удалось не все пакеты"

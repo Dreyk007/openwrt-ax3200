@@ -11,6 +11,8 @@ export const STATUS = DIR + '/status.json';
 export const DOWNLOAD = DIR + '/download.json';
 export const IMAGE = DIR + '/firmware.bin';
 export const PART = DIR + '/firmware.part';
+// the validated release.json of the last successful check, read by the core self-update step
+export const RELEASE_JSON = DIR + '/release.json';
 // the marker of a running check, and how long a check or a download may stay without progress
 // before it is taken for dead
 export const CHECKING = DIR + '/checking';

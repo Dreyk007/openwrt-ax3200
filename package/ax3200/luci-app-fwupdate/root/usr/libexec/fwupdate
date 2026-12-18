@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// Firmware update check of this build (luci-app-fwupdate).
+// Core launcher of the firmware update check of this build (luci-app-fwupdate).
 //
 //   fwupdate check     read release.json of the latest release and write
 //                      /tmp/fwupdate/status.json: is there a newer release, what changed,
@@ -7,32 +7,137 @@
 //   fwupdate download  read release.json again and stop if another release is the latest now;
 //                      otherwise download the sysupgrade image of that release to /tmp/fwupdate,
 //                      check its size and SHA256 and that sysupgrade accepts it
+//   fwupdate selftest  load every module of the updater code and read every state file
+//   fwupdate rpc <method> <json>  answer a method the rpcd plugin does not have
+//   fwupdate updater status|boot|drop  state, cache boot and removal of the updater package
 //
-// Exit codes: 0 done, 2 no connection (worth trying again soon), 1 any other error.
-// While fwupdate.settings.disabled is '1', check and download log that build updates are off
-// and exit 1. Everything is kept in /tmp: a check never writes to the flash.
+// The switch is checked first. Then the active verified updater package runs its copy of the
+// command code under the command's deadline; a crash, exception or timeout marks the package
+// bad and the built-in code runs in the same call. After a successful check the core takes a
+// newer updater package from release.json. Everything is kept in /tmp/fwupdate: a check never
+// writes to the flash.
 
 'use strict';
 
-import { check } from 'fwupdate.release';
-import { download } from 'fwupdate.image';
+import { access } from 'fs';
 import { is_off } from 'fwupdate.onoff';
-import { log } from 'fwupdate.common';
+import { main as builtin_main } from 'fwupdate.cli_fwupdate';
 
-switch (ARGV[0]) {
-case 'check':
-	if (is_off()) {
-		log('build updates are off');
-		exit(1);
+const NAME = 'fwupdate';
+const BUILTIN_CMD = '/usr/share/fwupdate/cmd/fwupdate.uc';
+const SELFUPDATE = '/usr/share/ucode/fwupdate/selfupdate.uc';
+const DEADLINES = { check: 180, selftest: 30, rpc: 20 };
+
+function q(s) {
+	return "'" + replace(s, "'", "'\\''") + "'";
+}
+
+function log(msg) {
+	if (access('/dev/log')) {
+		system([ 'logger', '-t', 'fwupdate', msg ]);
+		return;
 	}
-	exit(check());
-case 'download':
-	if (is_off()) {
-		log('build updates are off');
-		exit(1);
+	system('(i=0; while [ ! -S /dev/log ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; ' +
+		'logger -t fwupdate ' + q(msg) + ') </dev/null >/dev/null 2>&1 &');
+}
+
+function selfupdate() {
+	if (!access(SELFUPDATE))
+		return null;
+	try {
+		return require('fwupdate.selfupdate');
 	}
-	exit(download());
-default:
-	warn('usage: fwupdate check|download\n');
+	catch (e) {
+		return null;
+	}
+}
+
+// Runs argv with the launcher's standard streams; deadline (seconds) kills its process group
+function run_process(argv, deadline) {
+	const line = join(' ', map(argv, q));
+	if (!deadline) {
+		const rc = system(line);
+		return (rc < 0) ? 128 - rc : rc;
+	}
+	const sh = 'setsid ' + line + ' & p=$!; i=0; ' +
+		'while kill -0 $p 2>/dev/null && [ $i -lt ' + deadline + ' ]; do sleep 1; i=$((i+1)); done; ' +
+		'if kill -0 $p 2>/dev/null; then kill -TERM -$p 2>/dev/null; sleep 1; kill -KILL -$p 2>/dev/null; fi; ' +
+		'wait $p; exit $?';
+	const rc = system(sh);
+	return (rc < 0) ? 128 - rc : rc;
+}
+
+const cmd = ARGV[0] || '';
+const su = selfupdate();
+
+if (is_off() && (cmd in { check: 1, download: 1, selftest: 1, rpc: 1 } ||
+                 (cmd == 'updater' && ARGV[1] == 'boot'))) {
+	log('build updates are off');
 	exit(1);
 }
+
+if (cmd == 'updater') {
+	const sub = ARGV[1] || '';
+	if (!su) {
+		warn('fwupdate: self-update is not available in this build\n');
+		exit(1);
+	}
+	switch (sub) {
+	case 'status':
+		print(sprintf('%J\n', su.status()));
+		exit(0);
+	case 'boot':
+		su.boot();
+		exit(0);
+	case 'drop':
+		su.drop();
+		exit(0);
+	default:
+		warn('usage: fwupdate updater status|boot|drop\n');
+		exit(1);
+	}
+}
+
+let rc = -1;
+let ran_package = false;
+
+if (su) {
+	const pkg = su.resolve(NAME);
+	if (pkg) {
+		const tag = pkg.tag;
+		const dir = pkg.dir;
+		if (pkg.cmd) {
+			const pkgcmd = dir + '/cmd/' + NAME + '.uc';
+			rc = run_process([ 'ucode', '-L', dir + '/ucode', pkgcmd, ...ARGV ], DEADLINES[cmd] || 0);
+			if (rc < 100) {
+				ran_package = true;
+			}
+			else {
+				log('updater ' + tag + ' failed in ' + cmd + ': exit ' + rc);
+				su.crash(tag, cmd, rc);
+			}
+		}
+		else {
+			log('updater ' + tag + ' failed in ' + cmd + ': exit 127');
+			su.crash(tag, cmd, 127);
+		}
+	}
+}
+
+if (!ran_package) {
+	if (access(BUILTIN_CMD))
+		rc = run_process([ 'ucode', BUILTIN_CMD, ...ARGV ], 0);
+	else
+		rc = builtin_main(ARGV);
+}
+
+if (cmd == 'check' && rc == 0 && su) {
+	try {
+		su.take();
+	}
+	catch (e) {
+		log('updater self-update failed: ' + ((e && e.message) || e));
+	}
+}
+
+exit(rc);

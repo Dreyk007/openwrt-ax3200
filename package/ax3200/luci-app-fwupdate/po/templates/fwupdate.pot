@@ -331,6 +331,9 @@ msgstr ""
 msgid "Update to %s"
 msgstr ""
 
+msgid "Updater"
+msgstr ""
+
 msgid "Updates"
 msgstr ""
 
@@ -370,6 +373,9 @@ msgstr ""
 msgid "Your packages could not be installed."
 msgstr ""
 
+msgid "built-in"
+msgstr ""
+
 msgid "checking…"
 msgstr ""
 
@@ -383,6 +389,9 @@ msgid "could not be removed"
 msgstr ""
 
 msgid "failed: %s"
+msgstr ""
+
+msgid "from %s"
 msgstr ""
 
 msgid "kept, because not every package could be installed"
