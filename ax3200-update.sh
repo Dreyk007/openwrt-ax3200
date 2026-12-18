@@ -69,6 +69,12 @@ ax3200_update() {
 		return 1
 	fi
 
+	if [ "$(uci -q get fwupdate.settings.disabled 2>/dev/null || true)" = "1" ]; then
+		msg "Build updates are turned off on this router (System → Build updates). Turn them on there, or update the firmware by hand." \
+		    "На этом роутере обновления сборки выключены (Система → Обновления сборки). Включите их там или обновите прошивку вручную."
+		return 2
+	fi
+
 	_ax_tmpdir=""
 	_ax_fwupdate_was_running=0
 	_ax_checked=0
@@ -142,6 +148,7 @@ ax3200_update() {
 			cleanup
 			return 1
 		fi
+	fi
 
 	local custom_url release_json_url
 	custom_url=$(uci -q get fwupdate.settings.url || true)

@@ -10,6 +10,9 @@ msgstr ""
 msgid "(and %d packages they need)"
 msgstr ""
 
+msgid "A check, a download or the installation of your packages is running. Try again when it has finished."
+msgstr ""
+
 msgid "A new release of the %s build is available: %s."
 msgstr ""
 
@@ -29,6 +32,9 @@ msgid "Attended Sysupgrade is installed. It offers official OpenWrt firmware, wh
 msgstr ""
 
 msgid "Build updates"
+msgstr ""
+
+msgid "Build updates are off. You can update the firmware by hand:"
 msgstr ""
 
 msgid "Cancel"
@@ -157,6 +163,9 @@ msgstr ""
 msgid "No list of changes."
 msgstr ""
 
+msgid "Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards."
+msgstr ""
+
 msgid "Not installed"
 msgstr ""
 
@@ -164,6 +173,9 @@ msgid "Nothing to keep yet: you have not installed or removed any packages. Pack
 msgstr ""
 
 msgid "Notice on the Overview page"
+msgstr ""
+
+msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
 msgstr ""
 
 msgid "Once the router is online after the update, it installs your packages again."
@@ -206,6 +218,9 @@ msgid "Some of your packages could not be installed after the update."
 msgstr ""
 
 msgid "Some of your packages could not be installed."
+msgstr ""
+
+msgid "System → Backup / Flash Firmware"
 msgstr ""
 
 msgid "The download failed: GitHub returned an error."
@@ -253,7 +268,13 @@ msgstr ""
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr ""
 
+msgid "The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted."
+msgstr ""
+
 msgid "The settings are kept."
+msgstr ""
+
+msgid "The switch could not be changed. Try again."
 msgstr ""
 
 msgid "The update could not be started. Try again."
@@ -284,6 +305,12 @@ msgid "Try again"
 msgstr ""
 
 msgid "Try again now"
+msgstr ""
+
+msgid "Turn off"
+msgstr ""
+
+msgid "Turn off build updates?"
 msgstr ""
 
 msgid "Turn off its update notices"

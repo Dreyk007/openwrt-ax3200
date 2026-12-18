@@ -3,7 +3,7 @@
 
 'use strict';
 
-import { readfile, writefile, rename, popen } from 'fs';
+import { readfile, writefile, rename, popen, access } from 'fs';
 
 // The run's short-lived files: the check's answer, the download's state and image
 export const DIR = '/tmp/fwupdate';
@@ -11,6 +11,10 @@ export const STATUS = DIR + '/status.json';
 export const DOWNLOAD = DIR + '/download.json';
 export const IMAGE = DIR + '/firmware.bin';
 export const PART = DIR + '/firmware.part';
+// the marker of a running check, and how long a check or a download may stay without progress
+// before it is taken for dead
+export const CHECKING = DIR + '/checking';
+export const STALE = 900;
 
 // Kept by sysupgrade (/lib/upgrade/keep.d/luci-app-fwupdate) and part of every settings backup
 export const ETC = '/etc/fwupdate';
@@ -26,7 +30,13 @@ export function q(s) {
 };
 
 export function log(msg) {
-	system([ 'logger', '-t', 'fwupdate', msg ]);
+	// the first-boot scripts run before the log service: wait briefly for its socket
+	if (access('/dev/log')) {
+		system([ 'logger', '-t', 'fwupdate', msg ]);
+		return;
+	}
+	system('(i=0; while [ ! -S /dev/log ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; ' +
+		'logger -t fwupdate ' + q(msg) + ') </dev/null >/dev/null 2>&1 &');
 };
 
 // [ exit code, output ]

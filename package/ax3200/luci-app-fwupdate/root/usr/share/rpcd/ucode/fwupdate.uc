@@ -8,12 +8,10 @@
 
 import { readfile, stat, access, unlink, popen } from 'fs';
 import { cursor } from 'uci';
-import { read_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE } from 'fwupdate.common';
+import { read_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
 import { name as build_name, features, installed } from 'fwupdate.build';
+import { is_off, turn_off, turn_on } from 'fwupdate.onoff';
 
-const CHECKING = DIR + '/checking';
-// a check or a download that has not finished after this long has died
-const STALE = 900;
 const PACKAGES = '/usr/libexec/fwupdate-packages';
 
 function packages_enabled() {
@@ -54,7 +52,24 @@ function asu_installed() {
 	return access('/usr/share/luci/menu.d/luci-app-attendedsysupgrade.json') || access('/usr/bin/owut');
 }
 
+// the saved packages of a restore that is pending or waiting: the turn-off dialog lists them
+function restore_status() {
+	const rs = read_json(RESTORE);
+	if (rs && packages_enabled() && (rs.state in [ 'pending', 'waiting' ])) {
+		const list = read_json(LIST);
+		const names = [];
+		if (list && type(list.added) == 'array')
+			for (let p in list.added)
+				if (type(p) == 'object' && type(p.name) == 'string')
+					push(names, p.name);
+		rs.saved = names;
+	}
+	return rs;
+}
+
 function status() {
+	if (is_off())
+		return { off: true, installed: installed(), build: { name: build_name, features: features } };
 	const c = cursor();
 	const asu = asu_installed() ? true : false;
 	const dl = read_json(DOWNLOAD);
@@ -65,6 +80,7 @@ function status() {
 			dl.state = 'error', dl.error = 'stalled';
 	}
 	return {
+		off: false,
 		installed: installed(),
 		build: { name: build_name, features: features },
 		status: read_json(STATUS),
@@ -77,7 +93,7 @@ function status() {
 		},
 		asu: asu,
 		asu_alerts: asu && c.get('attendedsysupgrade', 'client', 'login_check_for_upgrades') != '0',
-		packages: read_json(RESTORE),
+		packages: restore_status(),
 		// the time of the last boot: whether the restart after a restore has happened yet
 		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1]
 	};
@@ -168,34 +184,57 @@ function packages_command(cmd) {
 	return { result: (system([ PACKAGES, cmd ]) == 0) ? 'ok' : 'error' };
 }
 
+// the switch of the whole module: off, or on and a check at once
+function set_module(on) {
+	if (!on) {
+		const res = turn_off();
+		return res ? { error: res } : { result: 'ok' };
+	}
+	// on already: change nothing, in particular keep the user's enabled and notify settings
+	if (!is_off())
+		return { result: 'ok' };
+	turn_on();
+	check(0);
+	return { result: 'ok' };
+}
+
+// while the module is off every method but status and module refuses before it does anything
+function only_on(fn) {
+	return (req) => is_off() ? { error: 'off' } : fn(req);
+}
+
 const methods = {
 	status: { call: () => status() },
+	module: {
+		args: { on: false },
+		call: (req) => set_module(req.args.on ? true : false)
+	},
 	check: {
 		args: { max_age: 0 },
-		call: (req) => check(req.args.max_age)
+		call: only_on((req) => check(req.args.max_age))
 	},
-	download: { call: () => download() },
-	discard: { call: () => discard() },
+	download: { call: only_on(() => download()) },
+	discard: { call: only_on(() => discard()) },
 	upgrade: {
 		args: { keep: false, packages: false },
-		call: (req) => upgrade(req.args.keep ? true : false, req.args.packages ? true : false)
+		call: only_on((req) => upgrade(req.args.keep ? true : false, req.args.packages ? true : false))
 	},
 	// the packages the user added to or removed from the image
 	packages: {
-		call: () => packages_enabled()
+		call: only_on(() => packages_enabled()
 			? (command_json(PACKAGES + ' list') || { error: 'list' })
-			: { error: 'disabled' }
+			: { error: 'disabled' })
 	},
 	// before a settings backup, so that the archive holds the current list
-	packages_save: { call: () => packages_command('save') },
-	packages_retry: { call: () => packages_command('retry') },
-	packages_cancel: { call: () => packages_command('cancel') },
-	packages_dismiss: { call: () => packages_command('dismiss') },
+	packages_save: { call: only_on(() => packages_command('save')) },
+	packages_retry: { call: only_on(() => packages_command('retry')) },
+	packages_cancel: { call: only_on(() => packages_command('cancel')) },
+	packages_dismiss: { call: only_on(() => packages_command('dismiss')) },
 	skip: {
 		args: { tag: '' },
-		call: (req) => skip(req.args.tag)
+		call: only_on((req) => skip(req.args.tag))
 	},
-	asu_off: { call: () => asu_off() }
+	asu_off: { call: only_on(() => asu_off()) }
 };
 
 return { 'luci.fwupdate': methods };

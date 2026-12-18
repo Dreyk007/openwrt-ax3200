@@ -18,11 +18,20 @@
 //
 // /etc/fwupdate is kept by sysupgrade (/lib/upgrade/keep.d/luci-app-fwupdate) and is part of
 // every settings backup. An update made another way restores nothing: the request names the
-// release it is for.
+// release it is for. While fwupdate.settings.disabled is '1', restore, retry, save and
+// request log that build updates are off and exit 1; the other commands work as before.
 
 'use strict';
 
 import * as packages from 'fwupdate.packages';
+import { is_off } from 'fwupdate.onoff';
+import { log } from 'fwupdate.common';
+
+const cmd = ARGV[0] || '';
+if ((cmd in { restore: 1, retry: 1, save: 1, request: 1 }) && is_off()) {
+	log('build updates are off');
+	exit(1);
+}
 
 switch (ARGV[0]) {
 case 'list':

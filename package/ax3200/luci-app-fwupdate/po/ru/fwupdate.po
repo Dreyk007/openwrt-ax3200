@@ -13,6 +13,9 @@ msgstr "Обновления сборки %s"
 msgid "(and %d packages they need)"
 msgstr "(и нужные им пакеты: %d)"
 
+msgid "A check, a download or the installation of your packages is running. Try again when it has finished."
+msgstr "Сейчас идёт проверка, загрузка или установка ваших пакетов. Повторите, когда она закончится."
+
 msgid "A new release of the %s build is available: %s."
 msgstr "Вышла новая версия сборки для %s: %s."
 
@@ -33,6 +36,9 @@ msgstr "Установлен Attended Sysupgrade. Он предлагает оф
 
 msgid "Build updates"
 msgstr "Обновления сборки"
+
+msgid "Build updates are off. You can update the firmware by hand:"
+msgstr "Обновления сборки выключены. Прошивку можно обновить вручную:"
 
 msgid "Cancel"
 msgstr "Отмена"
@@ -160,6 +166,9 @@ msgstr "Нет связи с репозиториями пакетов: роут
 msgid "No list of changes."
 msgstr "Список изменений не указан."
 
+msgid "Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards."
+msgstr "После последнего обновления ещё не все ваши пакеты установлены заново: %s. Выключение остановит это, установите их потом вручную."
+
 msgid "Not installed"
 msgstr "Не установлены"
 
@@ -168,6 +177,9 @@ msgstr "Пока сохранять нечего: вы не устанавлив
 
 msgid "Notice on the Overview page"
 msgstr "Уведомление на странице «Обзор»"
+
+msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
+msgstr "Выключено: роутер не ищет релизы сборки, ничего не скачивает и не запускает код обновлений. Прошивку тогда можно обновить только вручную."
 
 msgid "Once the router is online after the update, it installs your packages again."
 msgstr "Когда после обновления появится интернет, роутер снова установит ваши пакеты."
@@ -210,6 +222,9 @@ msgstr "После обновления часть ваших пакетов у�
 
 msgid "Some of your packages could not be installed."
 msgstr "Часть ваших пакетов установить не удалось."
+
+msgid "System → Backup / Flash Firmware"
+msgstr "Система → Восстановление / Обновление"
 
 msgid "The download failed: GitHub returned an error."
 msgstr "Загрузка не удалась: GitHub вернул ошибку."
@@ -256,8 +271,14 @@ msgstr "После установки пакетов роутер перезаг
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr "Роутер начнёт устанавливать ваши пакеты примерно в %s, когда после загрузки заработают интернет и DNS."
 
+msgid "The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted."
+msgstr "Роутер перестанет искать релизы сборки и не будет запускать код обновлений, пока вы их снова не включите. Результаты последней проверки и скачанный образ удаляются."
+
 msgid "The settings are kept."
 msgstr "Настройки сохранятся."
+
+msgid "The switch could not be changed. Try again."
+msgstr "Не удалось переключить. Попробуйте ещё раз."
 
 msgid "The update could not be started. Try again."
 msgstr "Не удалось начать обновление. Попробуйте ещё раз."
@@ -288,6 +309,12 @@ msgstr "Повторить"
 
 msgid "Try again now"
 msgstr "Повторить сейчас"
+
+msgid "Turn off"
+msgstr "Выключить"
+
+msgid "Turn off build updates?"
+msgstr "Выключить обновления сборки?"
 
 msgid "Turn off its update notices"
 msgstr "Отключить его уведомления об обновлениях"

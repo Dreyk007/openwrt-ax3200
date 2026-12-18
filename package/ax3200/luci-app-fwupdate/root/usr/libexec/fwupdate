@@ -9,17 +9,28 @@
 //                      check its size and SHA256 and that sysupgrade accepts it
 //
 // Exit codes: 0 done, 2 no connection (worth trying again soon), 1 any other error.
-// Everything is kept in /tmp: a check never writes to the flash.
+// While fwupdate.settings.disabled is '1', check and download log that build updates are off
+// and exit 1. Everything is kept in /tmp: a check never writes to the flash.
 
 'use strict';
 
 import { check } from 'fwupdate.release';
 import { download } from 'fwupdate.image';
+import { is_off } from 'fwupdate.onoff';
+import { log } from 'fwupdate.common';
 
 switch (ARGV[0]) {
 case 'check':
+	if (is_off()) {
+		log('build updates are off');
+		exit(1);
+	}
 	exit(check());
 case 'download':
+	if (is_off()) {
+		log('build updates are off');
+		exit(1);
+	}
 	exit(download());
 default:
 	warn('usage: fwupdate check|download\n');

@@ -11,6 +11,13 @@
  * fwupdate/common.js; the parts of *Keep my packages* are in fwupdate/packages.js, loaded
  * only when build.json has features.packages. */
 
+const MODULE_CHECKBOX_ID = 'widget.cbid.fwupdate.settings._module';
+const MODULE_SWITCH_ID = 'fwupdate-module-switch';
+
+function switchDescription() {
+	return _('Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand.');
+}
+
 return view.extend({
 	/* a check first, unless the last one is fresh: the status then already says that it runs */
 	load: function() {
@@ -38,9 +45,16 @@ return view.extend({
 		this.keep = true;
 		this.keepPackages = true;
 
+		if (this.data.off)
+			return this.renderOff(name);
+
 		const m = new form.Map('fwupdate');
 		const s = m.section(form.NamedSection, 'settings', 'settings', _('Settings'));
+		const view = this;
 		let o;
+
+		o = s.option(form.DummyValue, '_module', _('Build updates'), switchDescription());
+		o.renderWidget = function() { return view.moduleCheckbox(); };
 
 		o = s.option(form.Flag, 'enabled', _('Check for updates automatically'),
 			_('After every start of the router and then at the interval below. Nothing is installed without you.'));
@@ -76,6 +90,13 @@ return view.extend({
 		}, this));
 	},
 
+	/* the generic Save footer belongs to the settings form; off there is no form */
+	addFooter: function() {
+		if (this.data && this.data.off)
+			return E([]);
+		return this.super('addFooter', arguments);
+	},
+
 	node: function(id) {
 		return this.root.querySelector('#' + id);
 	},
@@ -95,10 +116,119 @@ return view.extend({
 		this.renderRelease();
 	},
 
+	/* the page while the module is off: no form, only the switch row and how to update by hand */
+	renderOff: function(name) {
+		this.root = E('div', {}, [
+			E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
+			E('div', { 'class': 'cbi-map-descr' },
+				_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', _('Settings')),
+				this.switchRow()
+			]),
+			E('div', { 'class': 'alert-message' }, E('p', {}, [
+				_('Build updates are off. You can update the firmware by hand:'), ' ',
+				E('a', { 'href': L.url('admin/system/flash') }, _('System → Backup / Flash Firmware')),
+				'.'
+			]))
+		]);
+		poll.add(L.bind(this.pollStatus, this), 5);
+		return this.root;
+	},
+
+	switchRow: function() {
+		return E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title', 'for': MODULE_CHECKBOX_ID }, _('Build updates')),
+			E('div', { 'class': 'cbi-value-field' }, [
+				this.moduleCheckbox(),
+				E('div', { 'class': 'cbi-value-description' }, switchDescription())
+			])
+		]);
+	},
+
+	moduleCheckbox: function() {
+		const box = new ui.Checkbox(this.data.off ? '0' : '1', { id: MODULE_SWITCH_ID });
+		const node = box.render();
+		const input = node.querySelector('input[type="checkbox"]');
+		const label = node.querySelector('label[for]');
+		input.id = MODULE_CHECKBOX_ID;
+		if (label)
+			label.setAttribute('for', MODULE_CHECKBOX_ID);
+		input.addEventListener('change', ui.createHandlerFn(this, 'handleSwitch'));
+		this.switchBox = input;
+		return node;
+	},
+
+	handleSwitch: function(ev) {
+		const box = ev.target;
+		if (box.checked)
+			return this.switchOn(box);
+		return this.askTurnOff();
+	},
+
+	switchOn: function(box) {
+		return common.callModule(true).then(L.bind(function(res) {
+			if (res && res.result == 'ok')
+				return window.location.reload();
+			box.checked = false;
+			return this.showError(_('The switch could not be changed. Try again.'));
+		}, this));
+	},
+
+	setSwitchChecked: function(on) {
+		if (this.switchBox)
+			this.switchBox.checked = on;
+	},
+
+	askTurnOff: function() {
+		const pk = this.data.packages;
+		const notFinished = !!(pk && (pk.state == 'pending' || pk.state == 'waiting' || pk.state == 'failed' || pk.state == 'partial'));
+		const missing = (notFinished && this.packages) ? this.packages.notBack(this) : [];
+		ui.showModal(_('Turn off build updates?'), [
+			E('p', _('The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted.')),
+			(notFinished && missing.length) ? E('div', { 'class': 'alert-message warning' },
+				E('p', _('Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards.').format(missing.join(', ')))) : '',
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, 'switchOffCancel') }, _('Cancel')), ' ',
+				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'doTurnOff') }, _('Turn off'))
+			])
+		]);
+	},
+
+	switchOffCancel: function() {
+		ui.hideModal();
+		this.setSwitchChecked(true);
+	},
+
+	doTurnOff: function() {
+		return common.callModule(false).then(L.bind(function(res) {
+			if (res && res.result == 'ok')
+				return window.location.reload();
+			ui.hideModal();
+			this.setSwitchChecked(true);
+			if (res && res.error == 'busy')
+				return this.showBusy();
+			return this.showError(_('The switch could not be changed. Try again.'));
+		}, this));
+	},
+
+	showBusy: function() {
+		ui.showModal(_('Build updates'), [
+			E('p', _('A check, a download or the installation of your packages is running. Try again when it has finished.')),
+			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
+		]);
+	},
+
 	/* redraw only on a change, so that a button is not replaced under the pointer */
 	pollStatus: function() {
 		return common.callStatus().then(L.bind(function(data) {
 			if (JSON.stringify(data) == JSON.stringify(this.data))
+				return;
+			if (!!data.off != !!this.data.off) {
+				window.location.reload();
+				return;
+			}
+			if (data.off)
 				return;
 			this.data = data;
 			this.refresh();

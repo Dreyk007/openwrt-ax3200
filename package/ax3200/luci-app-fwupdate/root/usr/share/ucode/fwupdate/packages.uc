@@ -8,8 +8,9 @@
 'use strict';
 
 import { readfile, writefile, unlink, mkdir, stat, lstat, lsdir } from 'fs';
-import { run, read_json, write_json, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE } from 'fwupdate.common';
+import { run, read_json, write_json, log as common_log, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE } from 'fwupdate.common';
 import { installed, tag_key, protected_packages } from 'fwupdate.build';
+import { is_off, turn_on } from 'fwupdate.onoff';
 
 const WORLD = '/etc/apk/world';
 const ROM = '/rom';
@@ -174,6 +175,10 @@ export function boot() {
 	if (!st)
 		return 0;
 	if (st.state == 'requested' && st.target && st.target == release() && read_json(LIST)) {
+		if (is_off()) {
+			turn_on();
+			common_log('build updates turned on again: the update was installed with Keep my packages');
+		}
 		set_state({ state: 'pending', target: st.target, since: time(), attempts: 0 });
 		log('the packages kept for ' + st.target + ' are installed once the router is online');
 		return 0;

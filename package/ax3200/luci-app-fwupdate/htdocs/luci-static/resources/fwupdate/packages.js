@@ -87,6 +87,21 @@ function details(v) {
 	]);
 }
 
+/* the packages of a restore that has not finished, as the restore section lists them */
+function notBack(v) {
+	const pk = v.data.packages || {};
+	/* a pending or waiting restore: the added names of the saved list, as status passes them */
+	if (pk.state == 'pending' || pk.state == 'waiting')
+		return pk.saved || [];
+	const res = pk.result;
+	if (res) {
+		const failed = (res.failed || []).filter(function(f) { return f.action != 'remove'; });
+		return failed.map(function(f) { return f.name; })
+			.concat((res.manual || []).map(function(p) { return p.name; }));
+	}
+	return [];
+}
+
 /* the package lines of the confirm dialog */
 function confirmExtras(v, packages) {
 	if (!packages)
@@ -198,7 +213,7 @@ function render(v) {
 /* LuCI takes a module's factory for a class and hands out an instance with these
  * members; they all work on the closures declared above. */
 return baseclass.extend({
-	count, manual, keepInput, details,
+	count, manual, keepInput, details, notBack,
 	confirmExtras, render, packageList, reasonList,
 	packageReason, rebootNote
 });

@@ -74,6 +74,7 @@ define Build/Prepare/luci-app-fwupdate
 ifeq ($(FWUPDATE_FEAT_PACKAGES),false)
 	rm -f $(PKG_BUILD_DIR)/root/usr/libexec/fwupdate-packages \
 	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/packages.uc \
+	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/packages_api.uc \
 	      $(PKG_BUILD_DIR)/htdocs/luci-static/resources/fwupdate/packages.js \
 	      $(PKG_BUILD_DIR)/root/etc/uci-defaults/90-fwupdate-packages \
 	      $(PKG_BUILD_DIR)/root/lib/upgrade/keep.d/luci-app-fwupdate

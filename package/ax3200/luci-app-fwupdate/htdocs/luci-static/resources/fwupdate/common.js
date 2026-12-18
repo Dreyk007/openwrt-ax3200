@@ -6,6 +6,7 @@
  * and size formatters, the error texts and the restore state of the user's packages. */
 
 const callStatus = rpc.declare({ object: 'luci.fwupdate', method: 'status' });
+const callModule = rpc.declare({ object: 'luci.fwupdate', method: 'module', params: [ 'on' ] });
 const callCheck = rpc.declare({ object: 'luci.fwupdate', method: 'check', params: [ 'max_age' ] });
 const callDownload = rpc.declare({ object: 'luci.fwupdate', method: 'download' });
 const callUpgrade = rpc.declare({ object: 'luci.fwupdate', method: 'upgrade', params: [ 'keep', 'packages' ] });
@@ -121,7 +122,7 @@ function feature(d, name) {
 /* LuCI takes a module's factory for a class and hands out an instance with these
  * members; they all work on the closures declared above. */
 return baseclass.extend({
-	callStatus, callCheck, callDownload, callUpgrade,
+	callStatus, callModule, callCheck, callDownload, callUpgrade,
 	callSkip, callAsuOff, callPackages, callPackagesSave,
 	callPackagesRetry, callPackagesCancel, callPackagesDismiss, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,

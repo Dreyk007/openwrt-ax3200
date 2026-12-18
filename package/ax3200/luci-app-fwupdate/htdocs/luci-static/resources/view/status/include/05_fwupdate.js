@@ -11,7 +11,7 @@
 /* the status when the Overview page should tell about a new release, otherwise null */
 function pending(d) {
 	const st = d && d.status;
-	if (!st || !st.update || !st.latest || !d.settings.notify || d.settings.skip == st.latest.tag)
+	if (!d || d.off || !st || !st.update || !st.latest || !d.settings.notify || d.settings.skip == st.latest.tag)
 		return null;
 	return st;
 }
@@ -22,7 +22,7 @@ function pending(d) {
  */
 function packagesNotice(d) {
 	const pk = d && d.packages;
-	if (!pk || !(pk.state in { pending: 1, running: 1, waiting: 1, failed: 1, partial: 1 } || common.rebootPending(d)))
+	if (!d || d.off || !pk || !(pk.state in { pending: 1, running: 1, waiting: 1, failed: 1, partial: 1 } || common.rebootPending(d)))
 		return null;
 	return Object.assign({ restarting: common.rebootPending(d) }, pk);
 }

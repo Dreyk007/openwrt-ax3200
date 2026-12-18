@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.fwupdate": [ "check", "download", "discard", "upgrade", "skip", "asu_off", "packages_save", "packages_retry", "packages_cancel", "packages_dismiss" ]
+				"luci.fwupdate": [ "module", "check", "download", "discard", "upgrade", "skip", "asu_off", "packages_save", "packages_retry", "packages_cancel", "packages_dismiss" ]
 			},
 			"uci": [ "fwupdate" ]
 		}

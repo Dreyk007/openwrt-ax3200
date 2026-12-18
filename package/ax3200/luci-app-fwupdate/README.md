@@ -95,6 +95,38 @@ verified (same tag and SHA256, same upgrade method, `firmware.bin` still there),
 image and downloads again, or stops with `changed` when another release is the latest now or the
 upgrade method changed.
 
+## The off switch
+
+`fwupdate.settings.disabled` turns the whole update module off: `'1'` is off, absent or any
+other value is on. The page shows the switch as the first row of *Settings*; the `module` ubus
+method changes it.
+
+*Turning off* (`onoff.uc`, `turn_off()`): refused with `busy` while a check runs (the
+`checking` marker is younger than 900 s), a download runs (`download.json` `downloading` and
+younger than 900 s), or the restore of the packages is `running`. With *Keep my packages* and a
+restore `pending` or `waiting`, it cancels the restore first. Then it sets `disabled '1'`,
+`enabled '0'` and `notify '0'` in `/etc/config/fwupdate` (the last two for releases without the
+switch, which then neither check by themselves nor show a notice until *Check now*), restarts
+`/etc/init.d/fwupdate` (which starts no instance any more), removes `/tmp/fwupdate` with the
+check's result, the download and the image, and logs `build updates turned off`.
+
+*Turning on* (`turn_on()`): deletes `disabled`, sets `enabled '1'` and `notify '1'` (the
+defaults; `interval` stays), restarts `/etc/init.d/fwupdate` and logs `build updates turned on`;
+the plugin then starts a check at once (`max_age` 0).
+
+While the module is off: the init script starts neither the daemon nor the packages restore;
+`/usr/libexec/fwupdate` (`check`, `download`) and `/usr/libexec/fwupdate-packages` (`restore`,
+`retry`, `save`, `request`) log `build updates are off` and exit 1 (the other packages commands
+read or clean local files and work as before); every ubus method but `status` and `module`
+answers `{"error":"off"}`; `status` answers only `off`, `installed` and `build`; the Overview
+page shows no notice; the page shows the switch and how to update by hand.
+
+A return through an older release: a `requested` restore that becomes `pending` in
+`fwupdate-packages boot` while the module is off calls `turn_on()` first and logs `build updates
+turned on again: the update was installed with Keep my packages`; without *Keep my packages*
+there is no `boot()` and the module stays off. `ax3200-update.sh` prints that build updates are
+turned off and exits 2.
+
 ## Files
 
 Under `/tmp/fwupdate` (recreated per boot):
@@ -118,13 +150,18 @@ settings backup:
 ## ubus methods (`luci.fwupdate`)
 
 `status` — the settings, the installed release, the check's `status.json`, the
-`download.json`, the restore state, and `build` (`name`, `features`) from `build.json`;
-`check {max_age}` — start a check in the background; `download`; `discard`; `upgrade {keep,
-packages}` — keep the settings (unless the release or the image forbids it) and, with the
-feature, the packages, then flash; `skip {tag}`; `asu_off`; `packages` (the list);
-`packages_save`, `packages_retry`, `packages_cancel`, `packages_dismiss`. Without the *Keep my
-packages* feature the `packages*` methods answer `{"error":"disabled"}` and `upgrade` ignores
-`packages: true`.
+`download.json`, the restore state (with the feature and a `pending` or `waiting` restore,
+`packages.saved` lists the added names of `/etc/fwupdate/packages.json`), and `build` (`name`,
+`features`) from `build.json`; while
+the module is off only `off: true`, `installed`, `build` (and no settings or state files);
+`module {on}` — turn the module off (`turn_off()`, answers `{"result":"ok"}` or
+`{"error":"busy"}`) or on (`turn_on()` and a check at once); `check {max_age}` — start a check
+in the background; `download`; `discard`; `upgrade {keep, packages}` — keep the settings
+(unless the release or the image forbids it) and, with the feature, the packages, then flash;
+`skip {tag}`; `asu_off`; `packages` (the list); `packages_save`, `packages_retry`,
+`packages_cancel`, `packages_dismiss`. Without the *Keep my packages* feature the `packages*`
+methods answer `{"error":"disabled"}` and `upgrade` ignores `packages: true`. While the module
+is off every method but `status` and `module` answers `{"error":"off"}`.
 
 ## Taking the package into another build
 
@@ -132,10 +169,12 @@ Copy `package/ax3200/luci-app-fwupdate/` (the directory name is up to you, but t
 `/usr/libexec/` and the rpcd object are named) into another build's `package/` tree, set the
 four options, and have the build write `/etc/<id>_release` (with `REPO`) and publish `release.json` with
 `fwupdate-release-json.py --id <id>`. With `CONFIG_FWUPDATE_PACKAGES` off the package leaves
-out `fwupdate-packages`, the `packages.uc` module, the `packages.js` page part, the uci-defaults
-script and the keep.d entry, and everything else works without them.
+out `fwupdate-packages`, the `packages.uc` and `packages_api.uc` modules, the `packages.js` page
+part, the uci-defaults script and the keep.d entry, and everything else works without them.
 
-The ucode modules live in `/usr/share/ucode/fwupdate/`; `fwupdate`, `fwupdate-packages` and the
-rpcd plugin are short entry points over them. `ucode -L <directory>` searches another directory
+The ucode modules live in `/usr/share/ucode/fwupdate/` (`common`, `build`, `fetch`, `release`,
+`image`, `packages`, `onoff`, and the plain-script `packages_api` that `onoff` requires only when
+the feature is on); `fwupdate`, `fwupdate-packages` and the rpcd plugin are short entry points
+over them. `ucode -L <directory>` searches another directory
 for the modules first (the update script of a build uses this to run the modules of a new
 release on an older image).
