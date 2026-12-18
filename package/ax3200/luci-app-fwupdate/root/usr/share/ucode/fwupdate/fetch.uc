@@ -1,10 +1,11 @@
-// Fetches a URL with uclient-fetch: fetch() holds a total wall-clock deadline with a watchdog
-// subshell and maps the exit codes; detail() is the message of the last failure, for the log.
-// Writes the file it downloads and its timeout marker, removes them on a failure.
+// Fetches a URL with curl and maps its exit codes: an https URL may only redirect to https, the
+// connect timeout, the deadline and the speed limit are curl's own options and a TLS failure, a
+// network failure and an HTTP error stay apart. detail() is the message of the last failure,
+// for the log. Writes the file it downloads and removes it on a failure.
 
 'use strict';
 
-import { unlink, stat } from 'fs';
+import { unlink } from 'fs';
 import { q, run } from 'fwupdate.common';
 
 let last_detail = '';
@@ -13,59 +14,49 @@ export function detail() {
 	return last_detail;
 };
 
-function extract_detail(out, rc) {
-	const lines = [];
-	for (let raw in split(out, '\n')) {
-		const l = trim(replace(raw, /^.*\r/, ''));
-		if (!length(l))
-			continue;
-		if (index(l, "Downloading '") == 0 || index(l, 'Connecting to ') == 0 ||
-		    index(l, 'Redirected to ') == 0 || index(l, "Writing to '") == 0 ||
-		    match(l, /[0-9]+% \|/))
-			continue;
-		push(lines, l);
-	}
-	return length(lines) ? join('; ', lines) : 'uclient-fetch exit ' + rc;
-}
-
-// null on success, otherwise 'network', 'tls', 'response', 'stalled' (deadline reached)
-// or 'http <code>'.
-// Note: uclient-fetch follows HTTP Location headers without restricting scheme downgrades
-// (https -> http); kept as is.
-export function fetch(url, file, timeout, deadline) {
-	const tmo = file + '.timeout';
-	unlink(tmo);
-	// BusyBox here has no timeout applet and uclient-fetch -T is only a connect/inactivity
-	// timeout, so enforce the total wall-clock deadline with a watchdog subshell.
-	const cmd = sprintf(
-		"uclient-fetch -T %d -O %s %s </dev/null 2>&1 & " +
-		"pid=$!; " +
-		"( trap 'kill $spid 2>/dev/null; exit 0' TERM; " +
-		"sleep %d </dev/null >/dev/null 2>&1 & spid=$!; wait $spid; " +
-		": > %s; kill -TERM $pid 2>/dev/null; " +
-		"sleep 2 </dev/null >/dev/null 2>&1 & spid=$!; wait $spid; " +
-		"kill -KILL $pid 2>/dev/null ) </dev/null >/dev/null 2>&1 & " +
-		"kpid=$!; wait $pid; rc=$?; kill $kpid 2>/dev/null; wait $kpid 2>/dev/null; exit $rc",
-		timeout, q(file), q(url), deadline, q(tmo));
-	const r = run(cmd);
-	const timed_out = (stat(tmo) != null);
-	unlink(tmo);
-	if (timed_out) {
-		unlink(file);
-		last_detail = sprintf('timed out after %d s', deadline);
-		return 'stalled';
-	}
+// null on success, otherwise 'network', 'tls', 'response', 'stalled' (deadline or speed limit
+// reached), 'space' (the file cannot be written) or 'http <code>' ('http' when curl saw no
+// code). limits are the curl arguments of the call: the check passes
+// '--connect-timeout 30 --max-time 60'; the image download passes
+// '--connect-timeout 30 --speed-limit 1024 --speed-time 60 --max-time <seconds left>', so a
+// transfer that moves less than 1 KiB/s for 60 s or is not done at the deadline is 'stalled'.
+export function fetch(url, file, limits) {
+	// every GitHub URL is https: it may only redirect to https. The test server of the hidden
+	// option fwupdate.settings.url is plain http and may redirect to https.
+	const proto = (index(url, 'https://') == 0) ? '=https' : '=http,https';
+	const r = run(sprintf(
+		"curl -sS -f -L --max-redirs 5 --proto %s --proto-redir %s %s -w 'fwupdate-http=%%{http_code}\\n' -o %s %s",
+		proto, proto, limits, q(file), q(url)));
 	if (r[0] == 0)
 		return null;
 	unlink(file);
-	last_detail = extract_detail(r[1], r[0]);
-	if (r[0] == 5)
-		return 'tls';
-	if (r[0] == 7)
-		return 'response';
-	if (r[0] == 8) {
-		const m = match(r[1], /HTTP error ([0-9]+)/);
-		return m ? 'http ' + m[1] : 'http';
+	// curl prints its -w marker once, after the whole transfer, with the code of the last
+	// answer; the last marker line therefore is the answer that failed. Every other line is
+	// curl's own message, which becomes the detail.
+	const lines = [];
+	const marks = [];
+	for (let raw in split(r[1], '\n')) {
+		const l = trim(replace(raw, /^.*\r/, ''));
+		if (!length(l))
+			continue;
+		if (index(l, 'fwupdate-http=') == 0) {
+			push(marks, l);
+			continue;
+		}
+		push(lines, l);
 	}
-	return 'network';
+	last_detail = length(lines) ? join('; ', lines) : 'curl exit ' + r[0];
+	if (r[0] == 22) {
+		const m = length(marks) ? match(marks[length(marks) - 1], /([0-9]+)/) : null;
+		return (m && m[1] != '000') ? 'http ' + m[1] : 'http';
+	}
+	if (r[0] in [ 35, 58, 59, 60, 77, 83, 90, 91 ])
+		return 'tls';
+	if (r[0] in [ 5, 6, 7, 16, 18, 52, 55, 56, 92 ])
+		return 'network';
+	if (r[0] == 28)
+		return 'stalled';
+	if (r[0] == 23)
+		return 'space';
+	return 'response';
 };

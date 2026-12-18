@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 LUCI_TITLE:=LuCI firmware update for this build
 LUCI_DESCRIPTION:=Checks the GitHub releases of this build, shows a notice on the Overview page \
 	and installs a new release from LuCI (System -> Build updates).
-LUCI_DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +uclient-fetch +ca-bundle
+LUCI_DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +curl +ca-bundle
 
 define Package/luci-app-fwupdate/config
 config FWUPDATE_NAME

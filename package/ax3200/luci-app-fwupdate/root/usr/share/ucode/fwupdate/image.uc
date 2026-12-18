@@ -83,9 +83,10 @@ export function download() {
 	const left = DOWNLOAD_TIME - (time() - dl.started);
 	if (left <= 0)
 		return fail('stalled', 'deadline exceeded');
-	const err = fetch(img.url, PART, 60, left);
+	const err = fetch(img.url, PART, sprintf(
+		'--connect-timeout 30 --speed-limit 1024 --speed-time 60 --max-time %d', left));
 	if (err)
-		return fail((err in { network: 1, stalled: 1, tls: 1, response: 1 }) ? err : 'http',
+		return fail((err in { network: 1, stalled: 1, tls: 1, response: 1, space: 1 }) ? err : 'http',
 			(err == 'stalled') ? detail() : err + ': ' + detail());
 
 	const s = stat(PART);

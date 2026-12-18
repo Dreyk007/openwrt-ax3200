@@ -37,7 +37,9 @@ documents do not cover.
   loads with `ucode -e 'loadfile("<file>")()'`. There is no `fs.statvfs`; a failed
   `uclient-fetch -q` exits 8 on HTTP errors, 4 on connection errors and 7 on an invalid chunk
   length or a header line longer than its buffer (the uclient patches of this build). A status
-  line it cannot parse ends the connection early, so that exits 4 too.
+  line it cannot parse ends the connection early, so that exits 4 too. The updater itself
+  downloads with `curl` and maps its exit codes in `fetch.uc` (an https URL may only redirect to
+  https, the deadline and the image's speed limit are curl's own options).
 - Update check: the hidden option `fwupdate.settings.url` points a router at a test server that
   serves a fake `release.json` (written by `.github/scripts/fwupdate-release-json.py`) and an
   image. Remove it afterwards; sysupgrade keeps it.

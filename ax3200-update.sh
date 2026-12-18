@@ -244,6 +244,8 @@ ax3200_update() {
 	fi
 
 	mkdir -p "$tmpdir/bin"
+	# The fwupdate of the tags up to r16 downloads with uclient-fetch: put curl under that
+	# name for it. The modular scripts download with curl directly.
 	cat <<'EOF' > "$tmpdir/bin/uclient-fetch"
 #!/bin/sh
 timeout=30

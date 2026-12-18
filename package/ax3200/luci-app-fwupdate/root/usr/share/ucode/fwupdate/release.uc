@@ -45,7 +45,7 @@ export function check(tmp) {
 	mkdir(DIR);
 	const file = DIR + '/' + (tmp || 'release.new');
 	const url = custom || (repo ? repo + '/releases/latest/download/release.json' : null);
-	const err = url ? fetch(url, file, 30, 60) : 'norepo';
+	const err = url ? fetch(url, file, '--connect-timeout 30 --max-time 60') : 'norepo';
 	const rel = err ? null : read_json(file);
 	unlink(file);
 
@@ -54,7 +54,7 @@ export function check(tmp) {
 		for (let k in [ 'latest', 'local', 'update', 'method', 'releases', 'success' ])
 			if (k in old)
 				st[k] = old[k];
-		const st_err = (err == 'stalled') ? 'network' : err;
+		const st_err = (err == 'stalled') ? 'network' : (err == 'space') ? 'response' : err;
 		st.error = st_err || 'invalid';
 		write_json(STATUS, st);
 		log('check failed: ' + st.error + ((err && err != 'norepo') ? ' (' + detail() + ')' : ''));

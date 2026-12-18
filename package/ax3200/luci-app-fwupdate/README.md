@@ -70,6 +70,24 @@ Exit codes: `0` done, `2` no connection (worth trying again soon), `1` any other
 `fwupdate-packages pending` exits `0`/`1`. A check never writes to the flash; everything else
 lives in `/tmp` or `/etc/fwupdate`.
 
+## Downloads
+
+`release.json` and the image are fetched with `curl` (`fetch.uc`): an https URL — every GitHub
+URL — may only redirect to https, the connect timeout (30 s), the total deadline (60 s for the
+check, 840 s for the image) and the speed limit (the image: less than 1 KiB/s for 60 s is a
+stall) are curl's own limits, and its exit codes are mapped to the errors the page and
+`ax3200-update.sh` know:
+
+| curl exit | error |
+|---|---|
+| 0 | none |
+| 22 | `http <code>`, or `http` without a code |
+| 35, 58, 59, 60, 77, 83, 90, 91 | `tls` |
+| 5, 6, 7, 16, 18, 52, 55, 56, 92 | `network` |
+| 28 | `stalled` (the check reports it as `network`) |
+| 23 | `space` (the check reports it as `response`) |
+| anything else, e.g. 1, a refused redirect | `response` |
+
 ## Files
 
 Under `/tmp/fwupdate` (recreated per boot):
