@@ -45,7 +45,7 @@ gh attestation verify openwrt-mediatek-mt7622-xiaomi_redmi-router-ax6s-squashfs-
 gh release verify-asset <release tag> openwrt-mediatek-mt7622-xiaomi_redmi-router-ax6s-squashfs-sysupgrade.itb --repo Dreyk007/openwrt-ax3200
 ```
 
-> The repository also carries OpenWrt's own CI workflows (`kernel.yml`, `packages.yml`, `toolchain.yml`, `github-release.yml`, …). They are meant for openwrt/openwrt: after enabling Actions in the fork, disable them (*Actions → workflow → ⋯ → Disable workflow*, or `gh workflow disable <file>`), otherwise pushes and `v*` tags trigger them.
+> **Forks:** what a fork sets up and changes (GitHub Actions, the repository settings, its own signing keys, the links in the README) is in [FORKING.md](FORKING.md).
 
 ## Manual Build
 ```bash

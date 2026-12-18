@@ -3,7 +3,8 @@
 Guidance for AI coding agents (and people) working on this repository.
 
 **Documentation, read by topic:**
-- `README.md`: what the build does, for users; `BUILDING.md`: building and releasing.
+- `README.md`: what the build does, for users; `BUILDING.md`: building and releasing;
+  `FORKING.md`: what a fork sets up and changes.
 - `UPGRADING.md`: every file the fork adds or changes (1.2), what waits upstream and when to drop
   the fork's copy (1.3), moving to a new OpenWrt release (2, 3).
 - `RESEARCH.md`: the measurements behind the defaults, a section per topic, each ending with its
@@ -18,7 +19,8 @@ documents do not cover.
   `RESEARCH.md`.
 - **Keep the documentation of the fork complete:** a new file or an edit of an upstream file goes
   into the table in `UPGRADING.md` section 1.2, a change sent upstream into section 1.3, a new
-  assumption about upstream into the checklist in section 3.6.
+  assumption about upstream into the checklist in section 3.6, a new repository setting or a
+  value tied to this repository into `FORKING.md`.
 - **The owner's devices:** flashing, rebooting or changing the configuration of the owner's
   router needs the owner's explicit OK for each step. Say what the step does (reboot, minutes
   without network) before asking.
@@ -122,7 +124,7 @@ documents do not cover.
 
 ## Writing for users
 
-- `README.md` and `README.ru.md` change together, as do `BUILDING.md` and `BUILDING.ru.md`.
+- `README.md` and `README.ru.md` change together, as do `BUILDING*.md` and `FORKING*.md`.
 - Plain language for users. Implementation details (patch numbers, file paths, how something was
   fixed, internal tooling) belong in `UPGRADING.md` and `RESEARCH.md`, not in the README.
 - UI texts: say what happens and what it costs, with measured numbers where there are some.
