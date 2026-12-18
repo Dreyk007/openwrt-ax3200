@@ -11,6 +11,8 @@
 #   tests/qemu/bench.sh --ui MINUTES    # instead of the checks: keep the twin up with the release
 #                                       # server; its LuCI is forwarded to 127.0.0.1:18080
 #   tests/qemu/bench.sh --prev-image FILE  # serve an earlier release's twin; group downgrade
+#   tests/qemu/bench.sh --only onoff      # the off switch checks of the updater
+#   tests/qemu/bench.sh --only self       # the updater's self-update checks
 #
 # QEMU cannot show the AX3200 radios/WED, PPE, MT7531 ports, NAND/UBI, U-Boot environment,
 # LEDs/buttons or hardware speed. Those are reported as skipped; no operation is run against
@@ -22,7 +24,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
-W="$REPO/tmp/qemu-bench"
+W_ROOT="$REPO/tmp/qemu-bench"
+W="${BENCH_WORKDIR:-$W_ROOT}"
 VERSION="$(sed -n 's/^VERSION_NUMBER:=.*,[[:space:]]*\([0-9][0-9.]*\))$/\1/p' include/version.mk)"
 VERSION="${VERSION:-25.12.6}"
 OFFICIAL_URL="https://downloads.openwrt.org/releases/$VERSION/targets/armsr/armv8"
@@ -33,13 +36,15 @@ HOOK=""
 ONLY=""
 UI_MINUTES=""
 PREV_IMAGE=""
+JOBS=1
 RUN_START="$(date +%s)"
 NS_PIDS=()
+GROUP_ROLE=0
 
 usage() {
     cat <<EOF
-Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,downgrade>]
-          [--ui <minutes>] [--prev-image <file>]
+Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,self,onoff,downgrade>]
+          [--ui <minutes>] [--prev-image <file>] [--jobs <n>]
   --official   boot the official OpenWrt $VERSION armsr/armv8 image (sha256sums checked)
   --shell      open a shell in the LAN namespace after the tests; the router stays up
   --hook FILE  source a bash snippet after boot and WAN setup instead of running the checks
@@ -50,6 +55,8 @@ Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,up
                it, or the ui.txt file says how to stop it
   --prev-image FILE  serve the twin image of v25.12.6-ax3200-r16 and run the group downgrade:
                flash it with kept settings, its own updater returns to this twin
+  --jobs N     run the function groups in N guests at once (default 1; not with --official,
+               --hook, --shell or --ui)
 EOF
 }
 
@@ -61,6 +68,7 @@ while [ "$#" -gt 0 ]; do
         --only) ONLY="${2:?--only needs a group}"; shift ;;
         --ui) UI_MINUTES="${2:?--ui needs minutes}"; shift ;;
         --prev-image) PREV_IMAGE="$(realpath "${2:?--prev-image needs a file}")"; shift ;;
+        --jobs) JOBS="${2:?--jobs needs a number}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1"; usage; exit 1 ;;
     esac
@@ -69,7 +77,7 @@ done
 
 for group in ${ONLY//,/ }; do
     case "$group" in
-        pppoe|wifi|l2tp|doh|update|downgrade) ;;
+        pppoe|wifi|l2tp|doh|update|self|onoff|downgrade) ;;
         *) echo "Unknown group for --only: $group"; usage; exit 1 ;;
     esac
 done
@@ -83,6 +91,7 @@ group_selected() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 if [ -n "$ONLY" ] && { [[ ",$ONLY," == *",update,"* ]] || [[ ",$ONLY," == *",downgrade,"* ]]; }; then
     [[ ",$ONLY," == *",doh,"* ]] || ONLY="doh,$ONLY"
 fi
+USER_ONLY="$ONLY"
 
 if [ -n "$UI_MINUTES" ]; then
     case "$UI_MINUTES" in
@@ -97,6 +106,11 @@ fi
 if [ -n "$PREV_IMAGE" ]; then
     { [ -f "$PREV_IMAGE" ] && [ -s "$PREV_IMAGE" ]; } ||
         { echo "--prev-image: no image file at $PREV_IMAGE"; exit 1; }
+fi
+case "$JOBS" in *[!0-9]*|'') echo "--jobs takes a positive number."; usage; exit 1 ;; esac
+[ "$JOBS" -ge 1 ] || { echo "--jobs takes a positive number."; usage; exit 1; }
+if [ "$JOBS" -gt 1 ] && { [ "$SOURCE" = official ] || [ -n "$UI_MINUTES" ] || [ -n "$HOOK" ] || [ "$SHELL_AFTER" = 1 ]; }; then
+    echo "--jobs above 1 cannot be combined with --official, --ui, --hook or --shell."; exit 1
 fi
 
 [ "$(id -u)" = 0 ] || { echo "Run as root with NET_ADMIN and SYS_ADMIN, /dev/net/tun and /dev/ppp."; exit 1; }
@@ -121,17 +135,276 @@ if [ "$SOURCE" = local ] && group_selected doh; then
         command -v "$tool" >/dev/null || { echo "Missing DoH test tool: $tool"; exit 1; }
     done
 fi
-if [ "$SOURCE" = local ] && group_selected update; then
+if [ "$SOURCE" = local ] && { group_selected update || group_selected self; }; then
     command -v git >/dev/null || { echo "Missing update test tool: git"; exit 1; }
 fi
 if [ -n "$UI_MINUTES" ]; then
     command -v socat >/dev/null || { echo "--ui needs socat in the bench container"; exit 1; }
 fi
 
+# Workers of --jobs get their own role and group list through the environment.
+if [ -n "${BENCH_WORKER:-}" ]; then
+    case "${BENCH_ROLE:-base}" in
+        base)
+            if [ -n "${BENCH_GROUPS:-}" ]; then ONLY="$BENCH_GROUPS"; else ONLY="__base_only__"; fi ;;
+        groups)
+            GROUP_ROLE=1; ONLY="${BENCH_GROUPS:?group guest without groups}" ;;
+        *) echo "unknown bench worker role: ${BENCH_ROLE:-}" >&2; exit 1 ;;
+    esac
+elif [ "$JOBS" -gt 1 ]; then
+    GROUP_ROLE=0
+fi
+GUEST_ID="${BENCH_GUEST:-0}"
+
+# --- Parallel guests. Each guest is this script in its own outer network namespace and work
+# directory; guest 0 runs the boot and base checks, the others run only their groups. The
+# results are merged below in serial order.
+group_weight() {
+    case "$1" in
+        pppoe) echo 100 ;; wifi) echo 30 ;; l2tp) echo 35 ;;
+        self) echo 540 ;; onoff) echo 320 ;; *) echo 100 ;;
+    esac
+}
+
+parallel_plan() {
+    local -a all=(pppoe wifi l2tp doh update self onoff downgrade)
+    local -a chain=() rest=() elig=() loads=()
+    local g i n="$JOBS" best bestload
+    PP_ROLE=()
+    PP_ASSIGN=()
+    for ((i = 0; i < n; i++)); do
+        PP_ROLE[$i]=groups
+        PP_ASSIGN[$i]=""
+        loads[$i]=0
+    done
+    PP_ROLE[0]=base
+    loads[0]=60
+    for g in "${all[@]}"; do
+        group_selected "$g" || continue
+        case "$g" in
+            doh|update|downgrade) chain+=("$g") ;;
+            *) rest+=("$g") ;;
+        esac
+    done
+    if [ "${#chain[@]}" -gt 0 ] && [ "$n" -ge 2 ]; then
+        PP_ASSIGN[1]="$(IFS=,; echo "${chain[*]}")"
+        elig=(0)
+        for ((i = 2; i < n; i++)); do elig+=("$i"); done
+    else
+        for ((i = 0; i < n; i++)); do elig+=("$i"); done
+    fi
+    for g in self onoff pppoe l2tp wifi; do
+        case " ${rest[*]:-} " in *" $g "*) ;; *) continue ;; esac
+        best="${elig[0]}"
+        bestload="${loads[$best]}"
+        for i in "${elig[@]}"; do
+            if [ "${loads[$i]}" -lt "$bestload" ]; then
+                best="$i"
+                bestload="${loads[$i]}"
+            fi
+        done
+        if [ -n "${PP_ASSIGN[$best]}" ]; then
+            PP_ASSIGN[$best]="${PP_ASSIGN[$best]},$g"
+        else
+            PP_ASSIGN[$best]="$g"
+        fi
+        loads[$best]=$(( loads[$best] + $(group_weight "$g") ))
+    done
+    for g in "${rest[@]}"; do
+        if [[ " self onoff pppoe l2tp wifi " == *" $g "* ]]; then continue; fi
+        best="${elig[0]}"
+        bestload="${loads[$best]}"
+        for i in "${elig[@]}"; do
+            if [ "${loads[$i]}" -lt "$bestload" ]; then
+                best="$i"
+                bestload="${loads[$i]}"
+            fi
+        done
+        if [ -n "${PP_ASSIGN[$best]}" ]; then
+            PP_ASSIGN[$best]="${PP_ASSIGN[$best]},$g"
+        else
+            PP_ASSIGN[$best]="$g"
+        fi
+        loads[$best]=$(( loads[$best] + 100 ))
+    done
+}
+
+run_parallel_parent() {
+    local n="$JOBS" i role groups gdir pid idx rc fails
+    local -a guests=() wargs=()
+    PARENT_PIDS=()
+    local -a PP_ROLE=() PP_ASSIGN=()
+    parallel_plan
+    rm -rf "$W_ROOT"
+    mkdir -p "$W_ROOT"
+    : > "$W_ROOT/guest-plan.txt"
+    for ((i = 0; i < n; i++)); do
+        printf '%s %s %s\n' "$i" "${PP_ROLE[$i]}" "${PP_ASSIGN[$i]:-}" >> "$W_ROOT/guest-plan.txt"
+    done
+    [ -n "$PREV_IMAGE" ] && wargs+=(--prev-image "$PREV_IMAGE")
+    [ -n "$USER_ONLY" ] && wargs+=(--only "$USER_ONLY")
+    parent_cleanup() {
+        set +e
+        for pid in "${PARENT_PIDS[@]}"; do kill "$pid" 2>/dev/null; done
+        for pid in "${PARENT_PIDS[@]}"; do wait "$pid" 2>/dev/null; done
+        chown -R "$OWNER" "$W_ROOT" 2>/dev/null
+    }
+    trap parent_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    for ((i = 0; i < n; i++)); do
+        role="${PP_ROLE[$i]}"
+        groups="${PP_ASSIGN[$i]:-}"
+        if [ "$role" = groups ] && [ -z "$groups" ]; then continue; fi
+        gdir="$W_ROOT/guest-$i"
+        echo "[bench] parallel guest $i: role=$role groups=${groups:-base checks}"
+        ( unshare --net -- env BENCH_WORKER=1 BENCH_ROLE="$role" BENCH_WORKDIR="$gdir" \
+            BENCH_GROUPS="$groups" BENCH_GUEST="$i" bash "$0" "${wargs[@]}" ) > "$W_ROOT/guest-$i.log" 2>&1 &
+        PARENT_PIDS+=("$!")
+        guests+=("$i")
+    done
+    : > "$W_ROOT/guest-status.txt"
+    for idx in "${!PARENT_PIDS[@]}"; do
+        pid="${PARENT_PIDS[$idx]}"
+        rc=0
+        wait "$pid" || rc=$?
+        echo "${guests[$idx]} $rc" >> "$W_ROOT/guest-status.txt"
+    done
+    PARENT_PIDS=()
+    fails="$(python3 - "$W_ROOT" "$n" "$USER_ONLY" "$RUN_START" <<'PY'
+import os, re, sys, time
+root, n, user_only, run_start = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+all_groups = ['pppoe', 'wifi', 'l2tp', 'doh', 'update', 'self', 'onoff', 'downgrade']
+selected = [g for g in all_groups if not user_only or g in user_only.split(',')]
+plan = {}
+for line in open(os.path.join(root, 'guest-plan.txt')):
+    i, role, groups = line.rstrip('\n').split(' ', 2)
+    plan[int(i)] = {'role': role, 'groups': [x for x in groups.split(',') if x]}
+status = {}
+sp = os.path.join(root, 'guest-status.txt')
+if os.path.exists(sp):
+    for line in open(sp):
+        p = line.split()
+        if len(p) == 2:
+            status[int(p[0])] = int(p[1])
+section_group = {
+    'PPPoE and IPv6-PD': 'pppoe',
+    'Wi-Fi defaults with mac80211_hwsim': 'wifi',
+    'L2TP on demand': 'l2tp',
+    'DoH and the reboot leak': 'doh',
+    'The updater, Keep my packages, sysupgrade': 'update',
+    'The updater updates itself': 'self',
+    'The off switch of build updates': 'onoff',
+}
+def group_of(header):
+    if header in section_group:
+        return section_group[header]
+    if header.startswith('Downgrade to '):
+        return 'downgrade'
+    return None
+base_names = ['Boot', 'LAN services', 'WAN and firewall', 'Unavailable hardware']
+base_blocks = {}
+summary = None
+guest_summaries = {}
+preamble = []
+group_blocks = {}
+for idx in sorted(plan):
+    path = os.path.join(root, 'guest-%d' % idx, 'results.txt')
+    if not os.path.exists(path):
+        continue
+    pre = []
+    blocks = []
+    cur = None
+    for line in open(path, errors='replace').read().splitlines():
+        if line.startswith('----  '):
+            if cur is not None:
+                blocks.append(cur)
+            cur = {'header': line[len('----  '):].strip(), 'lines': [line]}
+        elif cur is None:
+            pre.append(line)
+        else:
+            cur['lines'].append(line)
+    if cur is not None:
+        blocks.append(cur)
+    if idx == 0:
+        preamble = pre
+        for b in blocks:
+            if b['header'] in base_names and b['header'] not in base_blocks:
+                base_blocks[b['header']] = b['lines']
+            elif b['header'] == 'Boot log summary':
+                summary = b['lines']
+            else:
+                g = group_of(b['header'])
+                if g and g not in group_blocks:
+                    group_blocks[g] = b['lines']
+    else:
+        for b in blocks:
+            if b['header'] == 'Boot log summary':
+                guest_summaries[idx] = b['lines']
+                continue
+            g = group_of(b['header'])
+            if g and g not in group_blocks:
+                group_blocks[g] = b['lines']
+def complete(lines):
+    return any(re.match(r'^INFO  .* group duration: [0-9]+ s$', l) for l in lines)
+out = []
+out.extend(preamble)
+if 'Boot' not in base_blocks:
+    out.append('FAIL  boot and base checks (guest 0): the guest exited %s without base results'
+               % status.get(0, 'unknown'))
+for h in base_names:
+    if h in base_blocks:
+        out.extend(base_blocks[h])
+labels = {'pppoe': 'PPPoE', 'wifi': 'Wi-Fi', 'l2tp': 'L2TP', 'doh': 'DoH',
+          'update': 'Update', 'self': 'Self', 'onoff': 'Onoff', 'downgrade': 'Downgrade'}
+assigned = {}
+for idx, p in plan.items():
+    for g in p['groups']:
+        assigned[g] = idx
+for g in selected:
+    blk = group_blocks.get(g)
+    if blk and complete(blk):
+        out.extend(blk)
+    else:
+        idx = assigned.get(g, '?')
+        rc = status.get(idx, 'did not report')
+        why = 'no complete group result' if idx in status else 'guest did not finish'
+        out.append('FAIL  %s group (guest %s): the guest did not finish the group (exit %s, %s)'
+                   % (labels.get(g, g), idx, rc, why))
+if summary:
+    out.extend(summary)
+else:
+    out.append('FAIL  boot log summary (guest 0): the guest did not produce the summary')
+for idx in sorted(i for i, p in plan.items() if i != 0 and p['groups']):
+    lines = guest_summaries.get(idx)
+    checks = [l for l in (lines or []) if l.startswith(('PASS  ', 'FAIL  '))]
+    if lines and len(checks) >= 2:
+        out.extend(l for l in lines if not l.startswith('----  '))
+    else:
+        gs = [g for g in all_groups if g in plan[idx]['groups']]
+        last = gs[-1] if gs else '?'
+        out.append('FAIL  guest %s kernel log checks after %s: the guest ended without its dmesg checks (exit %s)'
+                   % (idx, last, status.get(idx, 'did not report')))
+fails = sum(1 for l in out if l.startswith('FAIL  '))
+skips = sum(1 for l in out if l.startswith('SKIP  '))
+out.append('INFO  whole-run duration: %d min' % int((time.time() - run_start) // 60))
+out.append('INFO  failed: %d; skipped: %d' % (fails, skips))
+open(os.path.join(root, 'results.txt'), 'w').write('\n'.join(out) + '\n')
+print(fails)
+PY
+)"
+    echo "[bench] parallel results in $W_ROOT/results.txt: $fails failed"
+    return "$fails"
+}
+
 # The bench runs as root, while the build owns tmp/ in a normal checkout.
 OWNER="${HOST_UID:-$(stat -c %u "$REPO")}:${HOST_GID:-$(stat -c %g "$REPO")}"
 mkdir -p "$REPO/tmp"
 chown "$OWNER" "$REPO/tmp"
+if [ -z "${BENCH_WORKER:-}" ] && [ "$JOBS" -gt 1 ]; then
+    run_parallel_parent
+    exit $?
+fi
 rm -rf "$W"
 mkdir -p "$W"
 RESULTS="$W/results.txt"
@@ -191,7 +464,7 @@ VARS="${AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}"
 [ -s "$CODE" ] || { echo "Missing AAVMF code firmware: $CODE"; exit 1; }
 [ -s "$VARS" ] || { echo "Missing AAVMF variable template: $VARS"; exit 1; }
 cp "$VARS" "$W/AAVMF_VARS.fd"
-result "INFO  image: $SOURCE ($IMAGE_GZ)"
+if [ "$GROUP_ROLE" != 1 ]; then result "INFO  image: $SOURCE ($IMAGE_GZ)"; fi
 
 # ---------------------------------------------------------------------------------------------
 # Isolated topology: router LAN eth0 -> LAN client, WAN eth1 -> ISP/DNS and the test host.
@@ -269,7 +542,7 @@ wait_ssh() {
             tail -n 40 "$W/console.log" >&2
             return 1
         fi
-        sleep 5
+        sleep 1
     done
     BOOT_SECS="$(( $(date +%s) - start ))"
 }
@@ -287,7 +560,7 @@ wait_for() {
 BOOT_SECS=0
 wait_ssh
 log "SSH up after $BOOT_SECS s"
-result "INFO  boot to SSH: $BOOT_SECS s (TCG emulation, not a speed measurement)"
+if [ "$GROUP_ROLE" != 1 ]; then result "INFO  boot to SSH: $BOOT_SECS s (TCG emulation, not a speed measurement)"; fi
 
 # armsr generic has no network layout of its own, so board.d/99-default_network makes eth0 the
 # LAN and, when a second card exists at first boot, eth1 the WAN (DHCP). The bench only reasserts
@@ -493,7 +766,10 @@ t_lan_ssh() { r true; }
 # --- WAN and firewall
 t_wan_dhcp() { [[ "$(wan_addr)" =~ ^192\.0\.2\.(10[0-9]|1[1-4][0-9]|150)$ ]]; }
 t_fw4() { r 'nft list tables' | grep -q 'table inet fw4'; }
-t_nat() { nsx lan ping -c 3 -W 2 198.18.0.1; }
+t_nat() {
+    wait_for 15 nsx lan ping -c 1 -W 1 198.18.0.1 || true
+    nsx lan ping -c 3 -W 2 198.18.0.1
+}
 t_wan_stealth() {
     local address
     address="$(wan_addr)"
@@ -1218,7 +1494,7 @@ EOS
     while [ "$(date +%s)" -lt "$deadline" ]; do
         new_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
         [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] && break
-        sleep 3
+        sleep 1
     done
     if [ -z "$new_id" ] || [ "$new_id" = "$old_id" ]; then
         echo "the router did not come back with a new boot id within $limit s"
@@ -1235,7 +1511,7 @@ EOS
         t="$(awk -v t0="$DOH_SSH_T" -v re="^${prefix}[0-9]+\\.probe\\.bench\\.example\$" \
             '($1 + 0) > (t0 + 0) && $5 ~ re { print $1; exit }' "$W/doh.log" 2>/dev/null)"
         [ -n "$t" ] && break
-        sleep 2
+        sleep 1
     done
     sleep "$tail"
     doh_reboot_stop "$prefix"
@@ -1472,6 +1748,8 @@ test_doh_group() {
 # repositories run on the internet host of the WAN namespace: the router plays the previous
 # release r98, the server offers this image as r99. The flash keeps the settings; after it the
 # router installs the user's packages again from the served repository and restarts once more.
+# Before the flash the group checks the updater's error answers: an untrusted certificate, an
+# https -> http redirect, an HTTP 404, a port with nothing on it and an image that stalls.
 # The group needs the doh group's CA and servers for the leak capture of the flash: run it after.
 FWU_TAG="v25.12.6-ax3200-r99"
 FWU_PREV="v25.12.6-ax3200-r98"
@@ -1499,13 +1777,20 @@ if not eval("(" + sys.argv[1] + ")"):
     sys.exit(1)' "$2"
 }
 
-fwu_release() { # <tag> <out>: the release.json that the workflow script would publish for <tag>
-    local img
+fwu_release() { # <tag> <out> [support-url] [updater-package]: the release.json the workflow script would publish
+    local img extra=()
     img="$FWU_SRV/releases/download/$1/$(basename "$FWU_IMG")"
     mkdir -p "$(dirname "$img")"
     ln -sfn "$PWD/$FWU_IMG" "$img"
+    if [ $# -ge 3 ] && [ "$3" != "-" ]; then
+        extra+=(--support-url "$3")
+    fi
+    if [ $# -ge 4 ] && [ -n "$4" ]; then
+        extra+=(--updater "$4")
+    fi
     bench_git python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$1" \
-        --commit "$(bench_git git rev-parse HEAD)" --repo-url "$FWU_URL" --image "$img" > "$2"
+        --commit "$(bench_git git rev-parse HEAD)" --repo-url "$FWU_URL" --image "$img" \
+        "${extra[@]}" > "$2"
 }
 
 fwu_repos() { # serve every packages.adb of this build under $FWU_URL/repo/repo<N>/
@@ -1538,6 +1823,192 @@ fwu_stop() {
     [ -f "$W/fwu-srv.pid" ] && kill "$(cat "$W/fwu-srv.pid")" 2>/dev/null
     rm -f "$W/fwu-srv.pid"
 }
+
+# The updater's error answers, checked between the download checks and the flash: an untrusted
+# certificate, a redirect from https to http, an HTTP 404, a dead port and an image that stalls.
+# The https server answers on the WAN host with a certificate from a CA of its own, which the
+# router does not trust. The two https checks pin "198.18.0.1 probe.bench.example" in the
+# router's /etc/hosts while they run — the bench's plain-DNS path does not answer that name for
+# the router's own lookups (only the DoH path does) — and restore the file afterwards; the
+# redirect check also adds the CA to the router's CA file and restores it.
+FWU_HTTPS_HOST="probe.bench.example"
+FWU_HTTPS_PORT=8443
+FWU_SLOW_PORT=8099
+
+fwu_write_certs() {
+    cat > "$W/fwu-certs.py" <<'PY'
+import datetime, sys
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+W, name = sys.argv[1], sys.argv[2]
+now = datetime.datetime.now(datetime.timezone.utc)
+
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "QEMU bench fwupdate CA")])
+ca = (x509.CertificateBuilder()
+      .subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+      .serial_number(x509.random_serial_number())
+      .not_valid_before(now - datetime.timedelta(days=1))
+      .not_valid_after(now + datetime.timedelta(days=30))
+      .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+      .sign(ca_key, hashes.SHA256()))
+srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+srv = (x509.CertificateBuilder()
+       .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+       .issuer_name(ca_name).public_key(srv_key.public_key())
+       .serial_number(x509.random_serial_number())
+       .not_valid_before(now - datetime.timedelta(days=1))
+       .not_valid_after(now + datetime.timedelta(days=30))
+       .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+       .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+       .sign(ca_key, hashes.SHA256()))
+write(W + "/fwu-ca.pem", ca.public_bytes(serialization.Encoding.PEM))
+write(W + "/fwu-server.pem", srv.public_bytes(serialization.Encoding.PEM))
+write(W + "/fwu-server.key", srv_key.private_bytes(
+    serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+    serialization.NoEncryption()))
+PY
+    python3 "$W/fwu-certs.py" "$W" "$FWU_HTTPS_HOST"
+}
+
+fwu_https_start() { # <redirect|serve>: release.json over TLS from the WAN host
+    cat > "$W/fwu-https.py" <<'PY'
+import http.server, socket, ssl, sys
+
+W, mode, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if mode == 'redirect':
+            self.send_response(302)
+            self.send_header('Location', 'http://198.18.0.1:8080/release.json')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        else:
+            data = open(W + '/release-https.json', 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        self.wfile.flush()
+        # End with a TCP half-close: python's SSLSocket.shutdown() drops the TLS layer without a
+        # close_notify, but the FIN keeps the peer from reading an abrupt close. With a plain
+        # close curl's OpenSSL backend printed "(56) OpenSSL SSL_read: ... unexpected eof while
+        # reading".
+        try:
+            self.request.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+    def log_message(self, fmt, *args):
+        sys.stderr.write('fwu-https %s\n' % (fmt % args))
+
+class TLSHTTPServer(http.server.HTTPServer):
+    def __init__(self, addr, handler, ctx):
+        self.ctx = ctx
+        super().__init__(addr, handler)
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        return self.ctx.wrap_socket(sock, server_side=True), addr
+
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(W + '/fwu-server.pem', W + '/fwu-server.key')
+TLSHTTPServer(('198.18.0.1', port), H, ctx).serve_forever()
+PY
+    nsx wan python3 "$W/fwu-https.py" "$W" "$1" "$FWU_HTTPS_PORT" > "$W/fwu-https-$1.log" 2>&1 &
+    echo "$!" > "$W/fwu-https.pid"
+    fwu_https_up() { # the status line is the answer; curl may report 56 on other paths later
+        local code
+        code="$(nsx wan curl -ks -o /dev/null -w '%{http_code}' --max-time 3 \
+            --resolve "$FWU_HTTPS_HOST:$FWU_HTTPS_PORT:198.18.0.1" \
+            "https://$FWU_HTTPS_HOST:$FWU_HTTPS_PORT/release.json" 2>/dev/null)"
+        [ "$code" = 302 ] || [ "$code" = 200 ]
+    }
+    wait_for 20 fwu_https_up
+}
+
+fwu_https_stop() {
+    [ -f "$W/fwu-https.pid" ] && kill "$(cat "$W/fwu-https.pid")" 2>/dev/null
+    rm -f "$W/fwu-https.pid"
+}
+
+fwu_slow_start() { # release.json fast, the image behind its base URL at about 100 bytes/s
+    cat > "$W/fwu-slow.py" <<'PY'
+import http.server, sys, time
+
+W, port = sys.argv[1], int(sys.argv[2])
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/release.json':
+            data = open(W + '/release-slow.json', 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        data = open(W + '/release-slow.img', 'rb')
+        size = data.seek(0, 2)
+        data.seek(0)
+        self.send_response(200)
+        self.send_header('Content-Length', str(size))
+        self.end_headers()
+        try:
+            while True:
+                chunk = data.read(100)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(1)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    def log_message(self, fmt, *args):
+        sys.stderr.write('fwu-slow %s\n' % (fmt % args))
+
+http.server.HTTPServer(('198.18.0.1', port), H).serve_forever()
+PY
+    nsx wan python3 "$W/fwu-slow.py" "$W" "$FWU_SLOW_PORT" > "$W/fwu-slow.log" 2>&1 &
+    echo "$!" > "$W/fwu-slow.pid"
+    fwu_slow_up() {
+        nsx wan python3 -c "import socket; s = socket.create_connection(('198.18.0.1', $FWU_SLOW_PORT), 2); s.close()"
+    }
+    wait_for 20 fwu_slow_up
+}
+
+fwu_slow_stop() {
+    [ -f "$W/fwu-slow.pid" ] && kill "$(cat "$W/fwu-slow.pid")" 2>/dev/null
+    rm -f "$W/fwu-slow.pid"
+}
+
+fwu_release_slow() { # the release.json of the slow server: image URLs under its own base
+    ln -sfn "$PWD/$FWU_IMG" "$W/release-slow.img"
+    bench_git python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$FWU_TAG" \
+        --commit "$(bench_git git rev-parse HEAD)" \
+        --repo-url "http://198.18.0.1:$FWU_SLOW_PORT" \
+        --image "$W/release-slow.img" > "$W/release-slow.json"
+}
+
+fwu_release_https() { # the release.json the https server serves: URLs under its own base
+    bench_git python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$FWU_TAG" \
+        --commit "$(bench_git git rev-parse HEAD)" \
+        --repo-url "https://$FWU_HTTPS_HOST:$FWU_HTTPS_PORT" \
+        --image "$FWU_SRV/releases/download/$FWU_TAG/$(basename "$FWU_IMG")" > "$W/release-https.json"
+}
+
+fwu_url() { # <url>: the hidden url option of the check
+    r "uci set fwupdate.settings.url='$1'; uci commit fwupdate"
+}
+
+fwu_url_reset() { fwu_url "$FWU_URL/release.json"; }
 
 t_fwu_setup() { # the router plays r98 and reads the served package repositories
     r 'sh -s' <<EOS || return 1
@@ -1596,6 +2067,119 @@ t_fwu_download() {
     [ "$sum" = "$expect" ] || { echo "firmware.bin has sha256 $sum, release.json says $expect"; return 1; }
 }
 
+fwu_srv_count() { # <fixed substring of the request line>: requests in the release server log
+    [ -f "$W/fwu-srv.log" ] || { echo 0; return 0; }
+    grep -c "GET .*$1" "$W/fwu-srv.log" || true
+}
+
+fwu_srv_requests() { # all requests the release server answered
+    [ -f "$W/fwu-srv.log" ] || { echo 0; return 0; }
+    grep -c '"GET ' "$W/fwu-srv.log" || true
+}
+
+t_fwu_reuse() { # a second download of the same release reuses the verified image
+    local sum r0 i0 r1 i1 t0 t1 elapsed
+    sum="$(r 'sha256sum /tmp/fwupdate/firmware.bin' | cut -d' ' -f1)" || return 1
+    r0="$(fwu_srv_count '/release.json')"
+    i0="$(fwu_srv_count '/releases/download/')"
+    t0=$(date +%s)
+    r '/usr/libexec/fwupdate download' || return 1
+    t1=$(date +%s)
+    elapsed=$((t1 - t0))
+    r1="$(fwu_srv_count '/release.json')"
+    i1="$(fwu_srv_count '/releases/download/')"
+    [ "$elapsed" -le 15 ] || { echo "the second download took $elapsed s, more than 15 s"; return 1; }
+    [ "$r1" -eq "$((r0 + 1))" ] || { echo "release.json requests: $r0 -> $r1, expected one more"; return 1; }
+    [ "$i1" -eq "$i0" ] || { echo "image requests: $i0 -> $i1, expected none"; return 1; }
+    fwu_json /tmp/fwupdate/download.json \
+        "s['state'] == 'ready' and s['tag'] == '$FWU_TAG' and s['sha256'] == '$sum'" || return 1
+    [ "$(r 'sha256sum /tmp/fwupdate/firmware.bin' | cut -d' ' -f1)" = "$sum" ] ||
+        { echo "firmware.bin changed"; return 1; }
+    r "logread | grep -q 'reusing the verified image of $FWU_TAG'" ||
+        { echo "logread has no 'reusing the verified image' line"; return 1; }
+}
+
+# release.json of $FWU_TAG with a support.url (any string, or none: no support field)
+fwu_release_support() { # <url|none> <out>
+    fwu_release "$FWU_TAG" "$2" || return 1
+    [ "$1" = none ] && return 0
+    python3 - "$2" "$1" <<'PY'
+import json, sys
+p, url = sys.argv[1], sys.argv[2]
+with open(p) as f:
+    d = json.load(f)
+d['support'] = {'url': url}
+with open(p, 'w') as f:
+    json.dump(d, f, indent=1, ensure_ascii=False)
+    f.write('\n')
+PY
+}
+
+# the normal release.json again and a check, so that the page is back as before
+fwu_release_restore() {
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+}
+
+# status.json and luci.fwupdate status both carry support == <want>
+fwu_support_is() { # <want>
+    local want="$1" ub
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json \
+        "('support' in s) and s['support'] == '$want'" || return 1
+    ub="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$ub" | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+assert "support" in s and s["support"] == sys.argv[1], json.dumps(s)[:400]' "$want"
+}
+
+t_fwu_support_link() {
+    fwu_release_support "https://example.org/support/" "$FWU_SRV/release.json" || return 1
+    if fwu_support_is "https://example.org/support/"; then
+        fwu_release_restore
+        return $?
+    fi
+    fwu_release_restore || true
+    return 1
+}
+
+fwu_support_dropped_one() { # <url>: status.json has no support key, status shows the build's
+    local url="$1" bs ub
+    fwu_release_support "$url" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    bs="$(r 'cat /usr/share/fwupdate/build.json' |
+        python3 -c 'import json, sys; print(json.load(sys.stdin).get("support", ""))')" || return 1
+    fwu_json /tmp/fwupdate/status.json "not ('support' in s)" ||
+        { echo "status.json kept a support key for $url"; return 1; }
+    ub="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$ub" | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+assert s.get("support") == sys.argv[1], json.dumps(s)[:400]' "$bs"
+}
+
+t_fwu_support_dropped() {
+    local url out rc=0
+    for url in "http://example.org/support/" "javascript:alert(1)"; do
+        if ! out="$(fwu_support_dropped_one "$url" 2>&1)"; then
+            printf '%s\n' "$out"
+            rc=1
+            break
+        fi
+    done
+    fwu_release_restore || rc=1
+    return "$rc"
+}
+
+t_fwu_support_empty() {
+    fwu_release_support "" "$FWU_SRV/release.json" || return 1
+    if fwu_support_is ""; then
+        fwu_release_restore
+        return $?
+    fi
+    fwu_release_restore || true
+    return 1
+}
+
 t_fwu_checksum() {
     local rc=0
     python3 - "$FWU_SRV/release.json" <<'PY' || return 1
@@ -1629,6 +2213,130 @@ t_fwu_changed() {
 t_fwu_download_again() {
     r '/usr/libexec/fwupdate check' || return 1
     t_fwu_download
+}
+
+t_fwu_tls() { # release.json over https, certificate of a CA the router does not trust: tls
+    local rc=0 line
+    [ -s "$W/fwu-server.pem" ] || fwu_write_certs || return 1
+    r 'cp /etc/hosts /tmp/fwu-hosts.orig' || return 1
+    if ! r "echo '198.18.0.1 $FWU_HTTPS_HOST' >> /etc/hosts"; then
+        r 'rm -f /tmp/fwu-hosts.orig'
+        return 1
+    fi
+    if ! fwu_https_start redirect; then
+        fwu_https_stop
+        r 'cat /tmp/fwu-hosts.orig > /etc/hosts && rm -f /tmp/fwu-hosts.orig'
+        return 1
+    fi
+    fwu_url "https://$FWU_HTTPS_HOST:$FWU_HTTPS_PORT/release.json" || {
+        fwu_https_stop
+        r 'cat /tmp/fwu-hosts.orig > /etc/hosts && rm -f /tmp/fwu-hosts.orig'
+        return 1; }
+    r '/usr/libexec/fwupdate check' || rc=$?
+    fwu_url_reset
+    fwu_https_stop
+    r 'cat /tmp/fwu-hosts.orig > /etc/hosts && rm -f /tmp/fwu-hosts.orig'
+    r 'cat /tmp/fwupdate/status.json' > "$W/fwu-tls-status.json" 2>/dev/null
+    r 'logread' > "$W/fwu-tls-logread.txt" 2>/dev/null
+    [ "$rc" = 2 ] || { echo "check exited $rc, expected 2"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['error'] == 'tls'" || return 1
+    line="$(grep 'check failed: tls (curl: (60)' "$W/fwu-tls-logread.txt" | tail -n 1)"
+    [ -n "$line" ] || { echo "logread has no curl TLS line: $(grep 'check failed' "$W/fwu-tls-logread.txt" | tail -n 1)"; return 1; }
+    printf '%s\n' "$line" | grep -qi 'certificate' ||
+        { echo "curl's line does not speak of the certificate: $line"; return 1; }
+}
+
+t_fwu_redirect() { # https -> http is refused; the same server serving the file itself passes
+    local rc=0 line ca=/etc/ssl/certs/ca-certificates.crt
+    fwu_redirect_restore() { # every way out after the two copies exist ends here
+        fwu_https_stop
+        fwu_url_reset
+        r "cat /tmp/fwu-ca.orig > $ca && rm -f /tmp/fwu-ca.orig"
+        r 'cat /tmp/fwu-hosts.orig > /etc/hosts && rm -f /tmp/fwu-hosts.orig'
+    }
+    [ -s "$W/fwu-server.pem" ] || fwu_write_certs || return 1
+    fwu_release_https || return 1
+    r "test -s $ca" || { echo "the image has no CA file $ca"; return 1; }
+    r "cp $ca /tmp/fwu-ca.orig && cp /etc/hosts /tmp/fwu-hosts.orig" || return 1
+    if ! r "cat >> $ca" < "$W/fwu-ca.pem" ||
+       ! r "echo '198.18.0.1 $FWU_HTTPS_HOST' >> /etc/hosts"; then
+        fwu_redirect_restore
+        return 1
+    fi
+    if ! fwu_https_start redirect ||
+       ! fwu_url "https://$FWU_HTTPS_HOST:$FWU_HTTPS_PORT/release.json"; then
+        fwu_redirect_restore
+        return 1
+    fi
+    r '/usr/libexec/fwupdate check' || rc=$?
+    r 'cat /tmp/fwupdate/status.json' > "$W/fwu-redirect-status.json" 2>/dev/null
+    r 'logread' > "$W/fwu-redirect-logread.txt" 2>/dev/null
+    if [ "$rc" != 1 ] || ! fwu_json /tmp/fwupdate/status.json "s['error'] == 'response'"; then
+        fwu_redirect_restore
+        echo "the redirected check exited $rc with status $(r 'cat /tmp/fwupdate/status.json' 2>/dev/null | head -c 300)"
+        return 1
+    fi
+    line="$(grep 'check failed: response (curl: (1)' "$W/fwu-redirect-logread.txt" | tail -n 1)"
+    if [ -z "$line" ] || ! printf '%s\n' "$line" | grep -q 'rotocol'; then
+        fwu_redirect_restore
+        echo "logread does not show curl refusing the protocol: $(grep 'check failed' "$W/fwu-redirect-logread.txt" | tail -n 1)"
+        return 1
+    fi
+    fwu_https_stop
+    if ! fwu_https_start serve; then
+        fwu_redirect_restore
+        return 1
+    fi
+    rc=0
+    r '/usr/libexec/fwupdate check' || rc=$?
+    fwu_redirect_restore
+    r 'cat /tmp/fwupdate/status.json' > "$W/fwu-redirect-ok.json" 2>/dev/null
+    [ "$rc" = 0 ] || { echo "the check against the https server itself exited $rc, expected 0"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['error'] is None and s['latest']['tag'] == '$FWU_TAG'"
+}
+
+t_fwu_http() { # a missing file on the release server: http 404
+    local rc=0
+    fwu_url "$FWU_URL/no-release.json" || return 1
+    r '/usr/libexec/fwupdate check' || rc=$?
+    fwu_url_reset
+    r 'cat /tmp/fwupdate/status.json' > "$W/fwu-http404-status.json" 2>/dev/null
+    [ "$rc" = 1 ] || { echo "check exited $rc, expected 1"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['error'] == 'http 404'"
+}
+
+t_fwu_noserver() { # a port with nothing listening: network
+    local rc=0
+    fwu_url "http://198.18.0.1:$FWU_SLOW_PORT/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || rc=$?
+    fwu_url_reset
+    r 'cat /tmp/fwupdate/status.json' > "$W/fwu-noserver-status.json" 2>/dev/null
+    [ "$rc" = 2 ] || { echo "check exited $rc, expected 2"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['error'] == 'network'"
+}
+
+t_fwu_stall() { # the image at about 100 bytes/s: stalled, no firmware.part left
+    local rc=0 t0 t1 elapsed
+    # download() now reuses a verified image of the same release, so remove it first: this
+    # check has to fetch the image from the slow server again
+    r 'rm -f /tmp/fwupdate/firmware.bin /tmp/fwupdate/download.json' || return 1
+    fwu_release_slow || return 1
+    fwu_slow_start || { fwu_slow_stop; return 1; }
+    fwu_url "http://198.18.0.1:$FWU_SLOW_PORT/release.json" || { fwu_slow_stop; return 1; }
+    t0=$(date +%s)
+    r '/usr/libexec/fwupdate download' || rc=$?
+    t1=$(date +%s)
+    elapsed=$((t1 - t0))
+    fwu_slow_stop
+    fwu_url_reset
+    r 'cat /tmp/fwupdate/download.json' > "$W/fwu-stall-download.json" 2>/dev/null
+    printf 'download ended %s s after the call (the transfer starts 2-3 s in; the server sends about 100 bytes/s)\n' \
+        "$elapsed" > "$W/fwu-stall.txt"
+    [ "$rc" = 1 ] || { echo "download exited $rc, expected 1"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['error'] == 'stalled'" || return 1
+    ! r 'test -e /tmp/fwupdate/firmware.part' >/dev/null 2>&1 ||
+        { echo "firmware.part stayed after the stalled download"; return 1; }
+    [ "$elapsed" -le 120 ] || { echo "the download ended $elapsed s after the call, more than 120 s"; return 1; }
 }
 
 t_fwu_flash() {
@@ -1666,7 +2374,7 @@ t_fwu_restore() { # the image's distfeeds cannot answer here: empty them, retry,
             return 1
         fi
         printf '%s' "$st" | grep -q '"state": *"done"' && break
-        sleep 5
+        sleep 2
     done
     printf '%s' "$st" | grep -q '"state": *"done"' ||
         { echo "the restore did not finish within 300 s: $st"; return 1; }
@@ -1675,7 +2383,7 @@ t_fwu_restore() { # the image's distfeeds cannot answer here: empty them, retry,
     while [ "$(date +%s)" -lt "$deadline" ]; do
         new_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
         [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] && break
-        sleep 3
+        sleep 1
     done
     [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] ||
         { echo "the router did not restart after the restore"; return 1; }
@@ -1750,9 +2458,19 @@ test_update_group() {
     fi
     check "fwupdate check: $FWU_TAG is offered with method auto" t_fwu_check
     check "fwupdate download: the image is ready and its SHA256 matches release.json" t_fwu_download
+    check "a second download of the same release reuses the verified image" t_fwu_reuse
     check "a wrong SHA256 in release.json fails with checksum and leaves no image" t_fwu_checksum
     check "a release.json that changes between check and download fails with changed" t_fwu_changed
     check "check and download again after the error cases" t_fwu_download_again
+    check "an untrusted TLS certificate fails the check with tls" t_fwu_tls
+    check "an https to http redirect is refused with response; the same server serving the file passes" t_fwu_redirect
+    check "a missing release.json on the server fails the check with http 404" t_fwu_http
+    check "a port with nothing listening fails the check with network" t_fwu_noserver
+    check "an image below 1 KiB/s fails the download with stalled and leaves no part file" t_fwu_stall
+    check "check and download again after the error answers" t_fwu_download_again
+    check "the support link of release.json reaches status.json and luci.fwupdate status" t_fwu_support_link
+    check "an http or javascript: support link is dropped and the build's link is shown" t_fwu_support_dropped
+    check "an empty support link hides the line" t_fwu_support_empty
     if t_fwu_flash; then
         result "PASS  sysupgrade with kept settings: the guest writes the image and boots the new release"
     else
@@ -1781,6 +2499,804 @@ EOS
     group_done Update
 }
 
+# --- The updater updates itself: a signed package with each release, its verification and
+# activation, the bad marks and the flash cache. The router plays r98 for S1-S6; S7 flashes
+# r99 through the active package with Keep my packages. The bench makes a throwaway usign key
+# pair under $W and builds test packages from a copy of the source tree; neither key enters
+# the repository or logs/.
+SELF_R100="v25.12.6-ax3200-r100"
+SELF_R101="v25.12.6-ax3200-r101"
+SELF_R102="v25.12.6-ax3200-r102"
+SELF_DIR="$W/fwu-self"
+SELF_USIGN="$REPO/staging_dir/host/bin/usign"
+
+self_install_key() {
+    local fp
+    fp="$("$SELF_USIGN" -F -p "$SELF_DIR/pub")" || return 1
+    r "mkdir -p /usr/share/fwupdate/keys && cat > /usr/share/fwupdate/keys/$fp" < "$SELF_DIR/pub"
+}
+
+self_serve_pkg() { # <tag> <archive>: serve the archive under the URL of the generator
+    local dir="$FWU_SRV/releases/download/$1"
+    mkdir -p "$dir" || return 1
+    ln -sfn "$(realpath "$2")" "$dir/fwupdate-$1.tar.gz"
+}
+
+self_write_release() { # <tag> <archive|->: release.json with updater set to the archive
+    if [ "$2" = - ]; then
+        fwu_release "$1" "$FWU_SRV/release.json"
+    else
+        self_serve_pkg "$1" "$2" || return 1
+        fwu_release "$1" "$FWU_SRV/release.json" "-" "$2"
+    fi
+}
+
+self_prepare_host() {
+    local spec name tag
+    [ -x "$SELF_USIGN" ] || { echo "missing usign at $SELF_USIGN"; return 1; }
+    rm -rf "$SELF_DIR"
+    mkdir -p "$SELF_DIR"
+    chmod 700 "$SELF_DIR"
+    (umask 077; "$SELF_USIGN" -G -p "$SELF_DIR/pub" -s "$SELF_DIR/sec" -c "QEMU bench updater key") || return 1
+    (umask 077; "$SELF_USIGN" -G -p "$SELF_DIR/other.pub" -s "$SELF_DIR/other.sec" -c "QEMU bench other key") || return 1
+    cat > "$SELF_DIR/archive_tool.py" <<'PY'
+import gzip, io, json, os, subprocess, sys, tarfile, tempfile
+
+def read_archive(path):
+    entries = []
+    with tarfile.open(path, 'r:gz') as t:
+        for m in t.getmembers():
+            if m.isdir():
+                entries.append((m.name, True, b''))
+            elif m.isfile():
+                entries.append((m.name, False, t.extractfile(m).read()))
+            else:
+                raise SystemExit('unexpected entry ' + m.name)
+    return entries
+
+def write_archive(path, entries, links=()):
+    with open(path, 'wb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode='w', format=tarfile.USTAR_FORMAT) as t:
+                for name, isdir, data in sorted(entries, key=lambda e: e[0]):
+                    ti = tarfile.TarInfo(name)
+                    ti.mtime = 0; ti.uid = 0; ti.gid = 0; ti.uname = ''; ti.gname = ''
+                    if isdir:
+                        ti.type = tarfile.DIRTYPE; ti.mode = 0o755; ti.size = 0; t.addfile(ti)
+                    else:
+                        ti.type = tarfile.REGTYPE; ti.mode = 0o644; ti.size = len(data); t.addfile(ti, io.BytesIO(data))
+                for name, target in links:
+                    ti = tarfile.TarInfo(name)
+                    ti.mtime = 0; ti.uid = 0; ti.gid = 0; ti.uname = ''; ti.gname = ''
+                    ti.type = tarfile.LNKTYPE; ti.linkname = target; ti.mode = 0o644; ti.size = 0
+                    t.addfile(ti)
+
+cmd, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+entries = read_archive(src)
+links = []
+if cmd == 'change-file':
+    target = sys.argv[4]
+    found = False
+    for i, (name, isdir, data) in enumerate(entries):
+        if name == target:
+            entries[i] = (name, isdir, data + b'\n// changed after signing\n')
+            found = True
+    if not found:
+        raise SystemExit('entry not found: ' + target)
+elif cmd == 'set-api':
+    usign, sec, value = sys.argv[4], sys.argv[5], sys.argv[6]
+    with tempfile.TemporaryDirectory() as td:
+        mp = os.path.join(td, 'manifest.json'); sp = os.path.join(td, 'manifest.sig')
+        mbytes = None
+        for name, isdir, data in entries:
+            if name == 'manifest.json':
+                mbytes = data
+        if mbytes is None:
+            raise SystemExit('manifest.json not found')
+        d = json.loads(mbytes); d['api'] = json.loads(value)
+        mb = json.dumps(d, separators=(',', ':')).encode()
+        with open(mp, 'wb') as f: f.write(mb)
+        subprocess.run([usign, '-S', '-m', mp, '-s', sec, '-x', sp], check=True, capture_output=True)
+        with open(sp, 'rb') as f: sb = f.read()
+        for i, (name, isdir, data) in enumerate(entries):
+            if name == 'manifest.json':
+                entries[i] = (name, isdir, mb)
+            elif name == 'manifest.sig':
+                entries[i] = (name, isdir, sb)
+elif cmd == 'add-hardlink':
+    links.append((sys.argv[4], sys.argv[5]))
+else:
+    raise SystemExit('unknown command')
+write_archive(dst, entries, links)
+PY
+    for spec in "good $FWU_TAG" "broken $SELF_R100" "badpage $SELF_R101"; do
+        name="${spec%% *}"; tag="${spec#* }"
+        rm -rf "$SELF_DIR/src-$name"
+        cp -a package/ax3200/luci-app-fwupdate "$SELF_DIR/src-$name" || return 1
+        python3 - "$SELF_DIR/src-$name" "$name" <<'PY' || return 1
+import sys
+from pathlib import Path
+d, name = Path(sys.argv[1]), sys.argv[2]
+marker = f"warn('fwupdate-package {name} ' + (args[0] || '') + '\\n');"
+for fn in ('cli_fwupdate.uc', 'cli_packages.uc'):
+    p = d / 'root/usr/share/ucode/fwupdate' / fn
+    s = p.read_text()
+    old = 'export function main(args) {\n'
+    assert old in s
+    s = s.replace(old, old + '  ' + marker + '\n', 1)
+    if fn == 'cli_fwupdate.uc':
+        assert 'const rpc_methods = {};' in s
+        s = s.replace('const rpc_methods = {};', "const rpc_methods = { ping: (args) => ({ pong: true }) };", 1)
+        if name == 'broken':
+            assert 'return check();' in s
+            s = s.replace('return check();', "die('broken package check');", 1)
+    p.write_text(s)
+p = d / 'htdocs/luci-static/resources/fwupdate/page.js'
+s = p.read_text()
+h2 = "E('h2', name ? _('%s build updates').format(name) : _('Build updates')),"
+assert h2 in s
+plain = "E('div', { 'class': 'cbi-map-descr' }, _('This page comes from the updater package')),"
+if plain not in s:
+    s = s.replace(h2, h2 + '\n\t\t\t\t\t' + plain, 1)
+if name == 'badpage':
+    old = '\trender: function() {\n'
+    assert old in s
+    s = s.replace(old, old + "\t\tthrow new Error('badpage render');\n", 1)
+p.write_text(s)
+p = d / 'po/ru/fwupdate.po'
+s = p.read_text()
+if 'This page comes from the updater package' not in s:
+    s += '\nmsgid "This page comes from the updater package"\nmsgstr "Эта страница пришла из пакета апдейтера"\n'
+    p.write_text(s)
+PY
+        python3 .github/scripts/fwupdate-updater.py --src "$SELF_DIR/src-$name" \
+            --config ax3200.config --tag "$tag" --out "$SELF_DIR/fwupdate-$tag.tar.gz" \
+            --sign-key "$SELF_DIR/sec" --verify-keys "$(tail -n 1 "$SELF_DIR/pub")" \
+            --usign "$SELF_USIGN" || return 1
+    done
+    python3 .github/scripts/fwupdate-updater.py --src "$SELF_DIR/src-good" \
+        --config ax3200.config --tag "$SELF_R102" --out "$SELF_DIR/fwupdate-$SELF_R102.tar.gz" \
+        --sign-key "$SELF_DIR/sec" --verify-keys "$(tail -n 1 "$SELF_DIR/pub")" \
+        --usign "$SELF_USIGN" || return 1
+    python3 .github/scripts/fwupdate-updater.py --src "$SELF_DIR/src-good" \
+        --config ax3200.config --tag "$FWU_TAG" --out "$SELF_DIR/wrongsig.tar.gz" \
+        --sign-key "$SELF_DIR/other.sec" --usign "$SELF_USIGN" || return 1
+    python3 "$SELF_DIR/archive_tool.py" change-file "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" \
+        "$SELF_DIR/changed.tar.gz" htdocs/fwupdate/page.js || return 1
+    python3 "$SELF_DIR/archive_tool.py" add-hardlink "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" \
+        "$SELF_DIR/hardlink.tar.gz" ucode/fwupdate/link.uc ucode/fwupdate/common.uc || return 1
+    python3 "$SELF_DIR/archive_tool.py" set-api "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" \
+        "$SELF_DIR/api2.tar.gz" "$SELF_USIGN" "$SELF_DIR/sec" '[2]' || return 1
+    self_serve_pkg "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    self_serve_pkg "$SELF_R100" "$SELF_DIR/fwupdate-$SELF_R100.tar.gz" || return 1
+    self_serve_pkg "$SELF_R101" "$SELF_DIR/fwupdate-$SELF_R101.tar.gz" || return 1
+    self_serve_pkg "$SELF_R102" "$SELF_DIR/fwupdate-$SELF_R102.tar.gz" || return 1
+}
+
+self_disable_daemon() {
+    r "uci set fwupdate.settings.enabled='0'; uci commit fwupdate; /etc/init.d/fwupdate restart >/dev/null 2>&1" >/dev/null
+}
+
+self_enable_daemon() {
+    r "uci delete fwupdate.settings.disabled 2>/dev/null || true
+       uci set fwupdate.settings.enabled='1'
+       uci set fwupdate.settings.notify='1'
+       uci commit fwupdate
+       /etc/init.d/fwupdate restart >/dev/null 2>&1" >/dev/null
+}
+
+self_new_boot_wait() { # <old boot id> <limit-s>
+    local old="$1" limit="${2:-600}" id deadline
+    deadline=$(( $(date +%s) + limit ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
+        [ -n "$id" ] && [ "$id" != "$old" ] && return 0
+        sleep 1
+    done
+    echo "the router did not come back with a new boot id within $limit s"
+    return 1
+}
+
+self_reboot_wait() { # <command>: run it on the guest and wait for a new boot
+    local old
+    old="$(r 'cat /proc/sys/kernel/random/boot_id')" || return 1
+    r "$1" >/dev/null 2>&1 || true
+    self_new_boot_wait "$old" 600
+}
+
+self_updater_json() { # <python expression of s>
+    local out
+    out="$(r '/usr/libexec/fwupdate updater status')" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+try:
+    s = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not eval("(" + sys.argv[1] + ")"):
+    print(json.dumps(s)[:600])
+    sys.exit(1)' "$1"
+}
+
+self_refused() { # <tag> <code> <name>: the check refuses the tag with the code and leaves nothing
+    local tag="$1" code="$2" name="$3" rc=0 out
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] || { echo "$name: check exited $rc: $out"; return 1; }
+    self_updater_json "s['active'] is None and s['error'] == '$code'" || return 1
+    r "logread | grep -q 'updater $tag refused: $code'" ||
+        { echo "$name: no 'updater $tag refused: $code' log line: $(r 'logread -e fwupdate | tail -n 5')"; return 1; }
+    r 'test ! -e /tmp/fwupdate/updater && test ! -e /tmp/fwupdate/updater.new && test ! -e /tmp/fwupdate/updater.tar.gz' ||
+        { echo "$name: package files left in /tmp/fwupdate: $(r 'find /tmp/fwupdate -maxdepth 1 -name "updater*"')"; return 1; }
+}
+
+# --- The off switch of luci-app-fwupdate: off, the module does nothing at all. The release
+# server runs and fwupdate.settings.url points at it, so that every request would show in its
+# log. The group leaves the module on again.
+fwu_onoff_restore_wait() { # tree saved, then removed again back to the image; restore waiting
+    r 'sh -s' <<EOS || return 1
+set -e
+apk add tree >/dev/null 2>&1 || true
+/usr/libexec/fwupdate-packages save >/dev/null
+cp /rom/etc/apk/world /etc/apk/world
+apk add >/dev/null
+tag=\$(sed -n "s/^RELEASE=.//p" /etc/ax3200_release | tr -d "'")
+now=\$(date +%s)
+printf '{"state":"waiting","target":"%s","attempts":1,"tried":%s,"next":%s,"error":"no connection to the package repositories"}\n' "\$tag" "\$now" "\$((now + 300))" > /etc/fwupdate/restore.json
+EOS
+}
+
+t_onoff_wait_restore() { # a waiting restore lists its saved packages in status, and turning off cancels it
+    local out
+    fwu_onoff_restore_wait || return 1
+    out="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+p = s.get("packages") or {}
+assert p.get("state") == "waiting", json.dumps(p)[:400]
+assert "tree" in (p.get("saved") or []), json.dumps(p)[:400]' || return 1
+    ! r 'apk info -e tree >/dev/null 2>&1' >/dev/null 2>&1 ||
+        { echo "tree is still installed"; return 1; }
+    out="$(r "ubus call luci.fwupdate module '{\"on\":false}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    r 'cat /etc/fwupdate/restore.json' > "$W/onoff-wait-restore.json" 2>/dev/null || true
+    python3 - "$W/onoff-wait-restore.json" <<'PY' || return 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("state") == "cancelled", d
+PY
+    # put the module back on so that the group goes on as before
+    out="$(r "ubus call luci.fwupdate module '{\"on\":true}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    r 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -f /tmp/fwupdate/status.json ] && break; sleep 1; done; true' || true
+    r 'test -f /tmp/fwupdate/status.json' || { echo "no /tmp/fwupdate/status.json after turning on"; return 1; }
+}
+
+t_onoff_busy() { # turning off is refused while a download runs
+    local out
+    r 'sh -s' <<EOS || return 1
+mkdir -p /tmp/fwupdate
+now=\$(date +%s)
+printf '{"state":"downloading","started":%s,"tag":"%s"}\n' "\$now" "$FWU_TAG" > /tmp/fwupdate/download.json
+EOS
+    if ! out="$(r "ubus call luci.fwupdate module '{\"on\":false}'")"; then
+        r 'rm -f /tmp/fwupdate/download.json' || true
+        return 1
+    fi
+    r 'rm -f /tmp/fwupdate/download.json' || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"error": "busy"}, d'
+}
+
+t_onoff_off() { # off: uci options, no instance, no /tmp/fwupdate
+    local out
+    r 'test -d /tmp/fwupdate' || { echo "/tmp/fwupdate is missing before turning off"; return 1; }
+    out="$(r "ubus call luci.fwupdate module '{\"on\":false}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    [ "$(r 'uci -q get fwupdate.settings.disabled')" = 1 ] ||
+        { echo "disabled is $(r 'uci -q get fwupdate.settings.disabled')"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.enabled')" = 0 ] || { echo "enabled is not 0"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.notify')" = 0 ] || { echo "notify is not 0"; return 1; }
+    r 'test ! -e /tmp/fwupdate' || { echo "/tmp/fwupdate is still there"; return 1; }
+    r "ubus call service list '{\"name\":\"fwupdate\"}'" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+inst = d.get("fwupdate", {}).get("instances", {})
+assert not inst, d'
+}
+
+t_onoff_methods() { # off: status only off/installed/build/support, every other method says off
+    local m out bs
+    bs="$(r 'cat /usr/share/fwupdate/build.json' |
+        python3 -c 'import json, sys; print(json.load(sys.stdin).get("support", ""))')" || return 1
+    out="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+assert s.get("off") is True, s
+assert isinstance(s.get("installed"), dict), s
+assert isinstance(s.get("build"), dict) and "name" in s["build"] and "features" in s["build"], s
+assert s.get("support") == sys.argv[1], s' "$bs" || return 1
+    for m in check download discard upgrade packages packages_save packages_retry \
+             packages_cancel packages_dismiss skip asu_off; do
+        out="$(r "ubus call luci.fwupdate $m '{}'")" || { echo "ubus $m failed"; return 1; }
+        printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"error": "off"}, (sys.argv[1], d)' "$m" || return 1
+    done
+}
+
+t_onoff_refuse() { # off: the commands that do updates exit 1 and log
+    local cmd rc n
+    for cmd in "fwupdate check" "fwupdate download" "fwupdate-packages restore" \
+               "fwupdate-packages retry" "fwupdate-packages save" "fwupdate-packages request $FWU_TAG"; do
+        rc=0
+        r "/usr/libexec/$cmd" >/dev/null 2>&1 || rc=$?
+        [ "$rc" = 1 ] || { echo "$cmd exited $rc, expected 1"; return 1; }
+    done
+    n="$(r 'logread | grep -c "build updates are off"' || true)"
+    [ "${n:-0}" -ge 6 ] || { echo "logread has ${n:-0} 'build updates are off' lines, expected 6"; return 1; }
+}
+
+t_onoff_script() { # off: ax3200-update.sh says so and makes no request
+    local n0 n1 out_ru out_en rc_ru=0 rc_en=0
+    n0="$(fwu_srv_requests)"
+    r 'cat > /tmp/ax3200-update.sh' < ax3200-update.sh || return 1
+    r 'mkdir -p /tmp/sysinfo
+       cp /tmp/sysinfo/board_name /tmp/board_name.orig 2>/dev/null || true
+       echo xiaomi,redmi-router-ax6s > /tmp/sysinfo/board_name' || return 1
+    out_ru="$(r 'sh /tmp/ax3200-update.sh --lang=ru' 2>&1)" || rc_ru=$?
+    out_en="$(r 'sh /tmp/ax3200-update.sh --lang=en' 2>&1)" || rc_en=$?
+    n1="$(fwu_srv_requests)"
+    r 'if [ -f /tmp/board_name.orig ]; then cp /tmp/board_name.orig /tmp/sysinfo/board_name; else rm -f /tmp/sysinfo/board_name; fi
+       rm -f /tmp/ax3200-update.sh /tmp/board_name.orig' || true
+    [ "$rc_ru" = 2 ] || { echo "ax3200-update.sh --lang=ru exited $rc_ru: $out_ru"; return 1; }
+    [ "$rc_en" = 2 ] || { echo "ax3200-update.sh --lang=en exited $rc_en: $out_en"; return 1; }
+    printf '%s' "$out_ru" | grep -q 'На этом роутере обновления сборки выключены' ||
+        { echo "no Russian message: $out_ru"; return 1; }
+    printf '%s' "$out_en" | grep -q 'Build updates are turned off on this router' ||
+        { echo "no English message: $out_en"; return 1; }
+    [ "$n1" -eq "$n0" ] || { echo "the script made a request to the release server ($n0 -> $n1)"; return 1; }
+}
+
+t_onoff_quiet() { # off for 90 s, a reboot, 90 more s: nothing asks the server
+    local n0 n1
+    no_off_triggers || return 1
+    n0="$(fwu_srv_requests)"
+    sleep 90
+    [ "$(fwu_srv_requests)" -eq "$n0" ] ||
+        { echo "requests in the first 90 seconds: $n0 -> $(fwu_srv_requests)"; return 1; }
+    r 'sync' || return 1
+    r 'reboot' || true
+    sleep 10
+    wait_ssh || return 1
+    n1="$(fwu_srv_requests)"
+    sleep 90
+    [ "$(fwu_srv_requests)" -eq "$n1" ] ||
+        { echo "requests after the reboot: $n1 -> $(fwu_srv_requests)"; return 1; }
+    [ "$(fwu_srv_requests)" -eq "$n0" ] ||
+        { echo "requests over the reboot: $n0 -> $(fwu_srv_requests)"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.disabled')" = 1 ] ||
+        { echo "disabled is not 1 after the reboot"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.enabled')" = 0 ] ||
+        { echo "enabled is not 0 after the reboot"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.notify')" = 0 ] ||
+        { echo "notify is not 0 after the reboot"; return 1; }
+    r 'test ! -e /tmp/fwupdate' || { echo "/tmp/fwupdate exists after the reboot"; return 1; }
+    r "ubus call service list '{\"name\":\"fwupdate\"}'" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+inst = d.get("fwupdate", {}).get("instances", {})
+assert not inst, d' || return 1
+    no_off_triggers
+}
+
+t_onoff_on() { # on: uci options, the daemon runs, a check reaches the server within 60 s
+    local out n deadline
+    # count before the call: turning on starts a check at once, which can reach the server
+    # before the uci and service checks below are done
+    n="$(grep -c 'GET /release.json ' "$W/fwu-srv.log" 2>/dev/null || true)"
+    out="$(r "ubus call luci.fwupdate module '{\"on\":true}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    [ -z "$(r 'uci -q get fwupdate.settings.disabled || true')" ] ||
+        { echo "disabled is $(r 'uci -q get fwupdate.settings.disabled')"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.enabled')" = 1 ] || { echo "enabled is not 1"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.notify')" = 1 ] || { echo "notify is not 1"; return 1; }
+    r "ubus call service list '{\"name\":\"fwupdate\"}'" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert "check" in d.get("fwupdate", {}).get("instances", {}), d' || return 1
+    deadline=$(( $(date +%s) + 60 ))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if [ "$(grep -c 'GET /release.json ' "$W/fwu-srv.log" 2>/dev/null || true)" -gt "$n" ]; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "no release.json request reaches the server within 60 s after turning on"
+    return 1
+}
+
+test_onoff_group() {
+    local out
+    group_start
+    section "The off switch of build updates"
+    mkdir -p "$FWU_SRV"
+    if [ -z "$FWU_REPO_URLS" ] && ! fwu_repos; then
+        result "FAIL  the served package repositories for the onoff group"
+        FAILS=$((FAILS + 1))
+        group_done Onoff
+        return
+    fi
+    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve || ! fwu_url_reset; then
+        result "FAIL  the release server and fwupdate.settings.url for the onoff group"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Onoff
+        return
+    fi
+    if ! r "cat > /etc/apk/repositories.d/customfeeds.list" < <(printf '%s\n' $FWU_REPO_URLS) ||
+       ! r ': > /etc/apk/repositories.d/distfeeds.list'; then
+        result "FAIL  the onoff group points apk at the served repositories"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Onoff
+        return
+    fi
+    out="$(r 'apk update' 2>&1 || true)"
+    if ! printf '%s' "$out" | grep -q 'OK: [1-9][0-9]* distinct packages available'; then
+        result "FAIL  apk reads the served repositories in the onoff group"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Onoff
+        return
+    fi
+    if ! out="$(r '/usr/libexec/fwupdate check' 2>&1)"; then
+        result "FAIL  fwupdate check before the switch tests"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Onoff
+        return
+    fi
+    check "a waiting restore lists its saved packages in status, and turning off cancels it" t_onoff_wait_restore
+    check "turning off is refused while a download runs" t_onoff_busy
+    check "turning off: disabled 1, enabled 0, notify 0, no fwupdate instance, no /tmp/fwupdate" t_onoff_off
+    check "with the module off, every luci.fwupdate method but status and module answers off, and status answers off with the build and the support link" t_onoff_methods
+    check "with the module off, fwupdate check and download and fwupdate-packages restore, retry, save and request exit 1 and log that build updates are off" t_onoff_refuse
+    check "with the module off, ax3200-update.sh says so and stops without a request" t_onoff_script
+    check "off for 90 seconds, through a reboot and 90 more seconds: no request in the server log, no fwupdate instance, no cron or hotplug trigger, /tmp/fwupdate absent" t_onoff_quiet
+    check "turning on: no disabled option, enabled and notify 1, the daemon runs, and a check reaches the server within 60 s" t_onoff_on
+    fwu_stop
+    group_done Onoff
+}
+
+t_self_s1() { # a newer signed package becomes active
+    local out
+    self_write_release "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check failed: $out"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download' and s['error'] is None" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "second check failed: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package good check' ||
+        { echo "the package check marker is missing: $out"; return 1; }
+    out="$(r "ubus call luci.fwupdate source '{\"path\":\"htdocs/fwupdate/page.js\"}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d.get("tag") == sys.argv[1], d
+assert "This page comes from the updater package" in d.get("source", ""), d' "$FWU_TAG" || return 1
+    out="$(r "ubus call luci.fwupdate call '{\"method\":\"ping\",\"args\":{}}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d.get("pong") is True, d' || return 1
+    r "logread | grep -q 'updater $FWU_TAG active'" ||
+        { echo "no active log line: $(r 'logread -e fwupdate | tail -n 5')"; return 1; }
+}
+
+t_self_s1_reload() { # a settings reload keeps the active package
+    local n0 n1 out
+    n0="$(r "logread | grep -c 'updater $FWU_TAG active'" || true)"
+    r "uci set fwupdate.settings.interval='12'; uci commit fwupdate; reload_config" >/dev/null || return 1
+    sleep 3
+    n1="$(r "logread | grep -c 'updater $FWU_TAG active'" || true)"
+    [ "${n1:-0}" -eq "${n0:-0}" ] ||
+        { echo "a reload logged active again: $n0 -> $n1"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and '$FWU_TAG' not in s['bad'] and s['error'] is None" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check after reload failed: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package good check' ||
+        { echo "package check marker missing after reload: $out"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and '$FWU_TAG' not in s['bad']" || return 1
+}
+
+t_self_s1_parallel() { # two checks at once take a new package once
+    local out n0 n1 man sums
+    self_write_release "$SELF_R102" "$SELF_DIR/fwupdate-$SELF_R102.tar.gz" || return 1
+    n0="$(r "logread | grep -c 'updater $SELF_R102 active'" || true)"
+    out="$(r 'sh -s' <<'EOS'
+/usr/libexec/fwupdate check >/tmp/par1.out 2>&1 & p1=$!
+/usr/libexec/fwupdate check >/tmp/par2.out 2>&1 & p2=$!
+wait $p1; r1=$?
+wait $p2; r2=$?
+echo "$r1 $r2"
+rm -f /tmp/par1.out /tmp/par2.out
+EOS
+)" || return 1
+    [ "$out" = "0 0" ] || { echo "parallel checks exited: $out"; return 1; }
+    n1="$(r "logread | grep -c 'updater $SELF_R102 active'" || true)"
+    [ "$(( n1 - n0 ))" -eq 1 ] || { echo "active log lines: $n0 -> $n1"; return 1; }
+    self_updater_json "s['active'] == '$SELF_R102' and s['source'] == 'download' and s['error'] is None" || return 1
+    self_updater_json "'$SELF_R102' not in s['bad']" || return 1
+    r 'test ! -e /tmp/fwupdate/updater.new && test ! -e /tmp/fwupdate/updater.old && test ! -e /tmp/fwupdate/updater.tar.gz && test ! -e /tmp/fwupdate/updater.lock' ||
+        { echo "left in /tmp/fwupdate: $(r 'find /tmp/fwupdate -maxdepth 1 -name "updater*"')"; return 1; }
+    man="$(r 'cat /tmp/fwupdate/updater/manifest.json')" || return 1
+    sums="$(r 'cd /tmp/fwupdate/updater && find . -type f | sed "s|^\./||" | sort | xargs sha256sum')" || return 1
+    python3 - "$man" "$sums" <<'PY' || return 1
+import json, sys
+m = json.loads(sys.argv[1])
+files = dict(m['files'])
+files['manifest.json'] = None
+files['manifest.sig'] = None
+got = {}
+for line in sys.argv[2].splitlines():
+    h, p = line.split(None, 1)
+    got[p.strip()] = h
+if set(got) != set(files):
+    print('files differ:', sorted(set(got) ^ set(files)))
+    sys.exit(1)
+for p, h in m['files'].items():
+    if got[p] != h:
+        print('hash differs:', p)
+        sys.exit(1)
+PY
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check after parallel take failed: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package good check' ||
+        { echo "package check marker missing after parallel take: $out"; return 1; }
+}
+
+t_self_s2() { # a package with a wrong signature, a file changed after signing or a wrong SHA256 is refused
+    r '/usr/libexec/fwupdate updater drop' >/dev/null 2>&1 || true
+    self_updater_json "s['active'] is None" || return 1
+    self_write_release "$FWU_TAG" "$SELF_DIR/wrongsig.tar.gz" || return 1
+    self_refused "$FWU_TAG" signature "wrong signature" || return 1
+    self_write_release "$FWU_TAG" "$SELF_DIR/hardlink.tar.gz" || return 1
+    self_refused "$FWU_TAG" archive "hard link entry" || return 1
+    self_write_release "$FWU_TAG" "$SELF_DIR/changed.tar.gz" || return 1
+    self_refused "$FWU_TAG" files "changed after signing" || return 1
+    self_serve_pkg "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    python3 - "$FWU_SRV/release.json" <<'PY' || return 1
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d['updater']['sha256'] = '0' * 64
+with open(p, 'w') as f:
+    json.dump(d, f, ensure_ascii=False, indent=1)
+    f.write('\n')
+PY
+    self_refused "$FWU_TAG" hash "wrong SHA256" || return 1
+}
+
+t_self_s3() { # a package for another API level is not taken
+    r '/usr/libexec/fwupdate updater drop' >/dev/null 2>&1 || true
+    self_write_release "$FWU_TAG" "$SELF_DIR/api2.tar.gz" || return 1
+    self_refused "$FWU_TAG" api "api [2]" || return 1
+    self_updater_json "'$FWU_TAG' not in s['bad']" || return 1
+}
+
+t_self_s4() { # with the module off no package is fetched or run
+    local out rc=0 n0 n1
+    self_write_release "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    r '/usr/libexec/fwupdate check' >/dev/null 2>&1 || { echo "check before turning off failed"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download'" || return 1
+    r 'test -f /usr/lib/fwupdate/updater.tar.gz && test -f /usr/lib/fwupdate/updater.json' ||
+        { echo "the cache is missing before turning off"; return 1; }
+    out="$(r "ubus call luci.fwupdate module '{\"on\":false}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    r 'test ! -e /tmp/fwupdate && test ! -e /usr/lib/fwupdate/updater.tar.gz && test ! -e /usr/lib/fwupdate/updater.json' ||
+        { echo "turning off left the active package or cache"; return 1; }
+    n0="$(fwu_srv_count '/fwupdate-')"
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || rc=$?
+    n1="$(fwu_srv_count '/fwupdate-')"
+    [ "$rc" -eq 1 ] || { echo "check with the module off exited $rc: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package' && { echo "package code ran while off: $out"; return 1; }
+    [ "$n1" -eq "$n0" ] || { echo "package requests while off: $n0 -> $n1"; return 1; }
+    r 'logread | grep -q "build updates are off"' || { echo "no off log line"; return 1; }
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    out="$(r "ubus call luci.fwupdate module '{\"on\":true}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    r 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -f /tmp/fwupdate/status.json ] && [ ! -e /tmp/fwupdate/checking ] && break; sleep 1; done; true' >/dev/null
+    r 'test -f /tmp/fwupdate/status.json' || { echo "no status after turning on"; return 1; }
+    self_disable_daemon || return 1
+}
+
+t_self_s5() { # a package that crashes in check falls back to the built-in code in the same run
+    local out rc=0 n0 n1
+    self_write_release "$SELF_R100" "$SELF_DIR/fwupdate-$SELF_R100.tar.gz" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check to take r100 failed: $out"; return 1; }
+    self_updater_json "s['active'] == '$SELF_R100' and s['source'] == 'download'" || return 1
+    r 'test -f /usr/lib/fwupdate/updater.tar.gz' || { echo "no cache for r100"; return 1; }
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] || { echo "check after the crash exited $rc: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package broken check' || { echo "the broken package did not run: $out"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['update'] is True and s['latest']['tag'] == '$SELF_R100' and s['error'] is None" || return 1
+    r "logread | grep -Eq 'updater $SELF_R100 failed in check: exit [0-9]+'" ||
+        { echo "no crash log line: $(r 'logread -e fwupdate | tail -n 5')"; return 1; }
+    self_updater_json "s['active'] is None and '$SELF_R100' in s['bad']" || return 1
+    r 'test ! -e /usr/lib/fwupdate/updater.tar.gz' || { echo "cache stayed after the crash"; return 1; }
+    n0="$(fwu_srv_count "fwupdate-$SELF_R100.tar.gz")"
+    self_reboot_wait 'reboot' || return 1
+    self_updater_json "s['active'] is None and '$SELF_R100' in s['bad']" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] || { echo "check after reboot exited $rc: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package' && { echo "a package ran after the crash mark: $out"; return 1; }
+    n1="$(fwu_srv_count "fwupdate-$SELF_R100.tar.gz")"
+    [ "$n1" -eq "$n0" ] || { echo "the bad tag was fetched again: $n0 -> $n1"; return 1; }
+    self_updater_json "s['active'] is None and '$SELF_R100' in s['bad']" || return 1
+}
+
+t_self_s6_cache() { # after a reboot without a connection the cached package is checked and active again
+    local out a rc n0 n1
+    self_write_release "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check to take good failed: $out"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download'" || return 1
+    r 'test -f /usr/lib/fwupdate/updater.tar.gz && test -f /usr/lib/fwupdate/updater.json' ||
+        { echo "cache missing before the boot time measurement"; return 1; }
+    n0="$(r "logread | grep -c 'updater $FWU_TAG active'" || true)"
+    r '/usr/libexec/fwupdate updater boot' >/dev/null || { echo "boot while active failed"; return 1; }
+    n1="$(r "logread | grep -c 'updater $FWU_TAG active'" || true)"
+    [ "${n1:-0}" -eq "${n0:-0}" ] ||
+        { echo "boot while active logged active again: $n0 -> $n1"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download'" || return 1
+    r 'rm -rf /tmp/fwupdate/updater /tmp/fwupdate/updater.json' || return 1
+    out="$(r 'a=$(cut -d" " -f1 /proc/uptime); /usr/libexec/fwupdate updater boot; rc=$?; b=$(cut -d" " -f1 /proc/uptime); echo "$rc $a $b"')" || return 1
+    set -- $out
+    [ "$1" = 0 ] || { echo "updater boot exited $1"; return 1; }
+    echo "$2 $3" > "$SELF_DIR/boot-time.txt"
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'cache'" || return 1
+    fwu_stop
+    self_reboot_wait 'reboot' || return 1
+    for a in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'cache'" 2>/dev/null && break
+        sleep 2
+    done
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'cache' and s['error'] is None" || return 1
+    r 'test -f /usr/lib/fwupdate/updater.tar.gz' || { echo "cache gone after a clean boot"; return 1; }
+    out="$(r "ubus call luci.fwupdate source '{\"path\":\"htdocs/fwupdate/page.js\"}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d.get("tag") == sys.argv[1] and "This page comes from" in d.get("source", ""), d' "$FWU_TAG" || return 1
+}
+
+t_self_s6_corrupt() { # a changed file in the cache removes the cache and the built-in code runs
+    local out rc=0 a
+    r 'printf x >> /usr/lib/fwupdate/updater.tar.gz' || return 1
+    self_reboot_wait 'reboot' || return 1
+    for a in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ "$(r 'test -e /usr/lib/fwupdate/updater.tar.gz && echo y || echo n' 2>/dev/null)" = n ] && break
+        sleep 2
+    done
+    sleep 2
+    self_updater_json "s['active'] is None" || return 1
+    r 'test ! -e /usr/lib/fwupdate/updater.tar.gz && test ! -e /usr/lib/fwupdate/updater.json' ||
+        { echo "the changed cache was not removed"; return 1; }
+    r "logread | grep -q 'updater $FWU_TAG cache refused: hash'" ||
+        { echo "no cache refusal log line: $(r 'logread -e fwupdate | tail -n 5')"; return 1; }
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || rc=$?
+    [ "$rc" -eq 2 ] || { echo "check without a connection exited $rc: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package' && { echo "a package ran after the cache failure: $out"; return 1; }
+    fwu_json /tmp/fwupdate/status.json "s['error'] == 'network'" || return 1
+    fwu_serve || return 1
+}
+
+t_self_s7() { # an update r98 -> r99 through the package's code with Keep my packages
+    local out old_id
+    self_write_release "$FWU_TAG" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check to take good before the flash failed: $out"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download'" || return 1
+    r 'apk info -e tree >/dev/null || apk add tree' >/dev/null || return 1
+    out="$(r '/usr/libexec/fwupdate download' 2>&1)" || { echo "download through the package failed: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package good download' || { echo "the package download marker is missing: $out"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s['tag'] == '$FWU_TAG'" || return 1
+    old_id="$(r 'cat /proc/sys/kernel/random/boot_id')" || return 1
+    r 'ubus call luci.fwupdate upgrade "{\"keep\":true,\"packages\":true}"' >/dev/null 2>&1 || true
+    self_new_boot_wait "$old_id" 600 || return 1
+    [ "$(r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' | tr -d "'")" = "$FWU_TAG" ] ||
+        { echo "the release after the flash is not $FWU_TAG"; return 1; }
+    fwu_json /etc/fwupdate/restore.json "(s['state'] in ('pending', 'waiting')) and s['target'] == '$FWU_TAG'" ||
+        { echo "restore.json: $(r 'cat /etc/fwupdate/restore.json 2>/dev/null')"; return 1; }
+    r 'test ! -e /usr/lib/fwupdate/updater.tar.gz && test ! -e /tmp/fwupdate/updater' ||
+        { echo "the updater cache or active package survived the flash"; return 1; }
+    out="$(r '/usr/libexec/fwupdate selftest' 2>&1)" || { echo "built-in selftest failed after the flash: $out"; return 1; }
+    printf '%s' "$out" | grep -q 'fwupdate-package' && { echo "package code ran after the flash: $out"; return 1; }
+    t_fwu_restore || return 1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" || return 1
+    r 'apk info -e tree >/dev/null' || { echo "tree not installed after the restore"; return 1; }
+    r 'test ! -e /usr/lib/fwupdate/updater.tar.gz && test ! -e /tmp/fwupdate/updater' ||
+        { echo "updater cache or active package exists after the restore"; return 1; }
+    self_install_key || return 1
+    out="$(r '/usr/libexec/fwupdate check' 2>&1)" || { echo "check after the flash failed: $out"; return 1; }
+    self_updater_json "s['active'] == '$FWU_TAG' and s['source'] == 'download' and s['error'] is None" || return 1
+    fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG'" || return 1
+}
+
+t_self_s8() { # the archive is the same for the same tree
+    local a b
+    python3 .github/scripts/fwupdate-updater.py --src "$SELF_DIR/src-good" \
+        --config ax3200.config --tag "$FWU_TAG" --out "$SELF_DIR/s8-a.tar.gz" \
+        --sign-key "$SELF_DIR/sec" --usign "$SELF_USIGN" || return 1
+    python3 .github/scripts/fwupdate-updater.py --src "$SELF_DIR/src-good" \
+        --config ax3200.config --tag "$FWU_TAG" --out "$SELF_DIR/s8-b.tar.gz" \
+        --sign-key "$SELF_DIR/sec" --usign "$SELF_USIGN" || return 1
+    a="$(sha256sum "$SELF_DIR/s8-a.tar.gz" | cut -d' ' -f1)"
+    b="$(sha256sum "$SELF_DIR/s8-b.tar.gz" | cut -d' ' -f1)"
+    [ "$a" = "$b" ] || { echo "the two builds differ: $a vs $b"; return 1; }
+}
+
+test_self_group() {
+    local out rel a b ms size
+    group_start
+    section "The updater updates itself"
+    rel="$(r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'")"
+    if [ "$rel" != "$FWU_TAG" ]; then
+        skip "the self-update of the updater" "the twin is release '$rel'; the group needs the twin built as $FWU_TAG"
+        group_done Self
+        return
+    fi
+    if [ -z "$FWU_REPO_URLS" ] && ! fwu_repos; then
+        result "FAIL  the served package repositories for the self group"
+        FAILS=$((FAILS + 1)); group_done Self; return
+    fi
+    mkdir -p "$FWU_SRV"
+    if ! self_prepare_host; then
+        result "FAIL  building the bench's updater test packages"
+        FAILS=$((FAILS + 1)); group_done Self; return
+    fi
+    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve; then
+        result "FAIL  the release server for the self group"
+        FAILS=$((FAILS + 1)); fwu_stop; group_done Self; return
+    fi
+    if ! out="$(t_fwu_setup 2>&1)"; then
+        result "FAIL  the router plays $FWU_PREV and apk reads the served repositories for the self group"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1)); fwu_stop; group_done Self; return
+    fi
+    r 'rm -rf /tmp/fwupdate /usr/lib/fwupdate /usr/share/fwupdate/keys' >/dev/null 2>&1 || true
+    if ! self_install_key || ! self_disable_daemon; then
+        result "FAIL  preparing the guest for the self-update checks"
+        FAILS=$((FAILS + 1)); fwu_stop; group_done Self; return
+    fi
+    r 'apk info -e tree >/dev/null || apk add tree' >/dev/null || true
+    check "a newer signed package becomes active" t_self_s1
+    check "a settings reload keeps the active package" t_self_s1_reload
+    check "two checks at once take a new package once" t_self_s1_parallel
+    check "a package with a wrong signature, a file changed after signing or a wrong SHA256 is refused" t_self_s2
+    check "a package for another API level is not taken" t_self_s3
+    check "with the module off no package is fetched or run" t_self_s4
+    check "a package that crashes in check falls back to the built-in code in the same run" t_self_s5
+    check "after a reboot without a connection the cached package is checked and active again" t_self_s6_cache
+    check "a changed file in the cache removes the cache and the built-in code runs" t_self_s6_corrupt
+    check "an update r98 → r99 through the package's code with Keep my packages" t_self_s7
+    check "the archive is the same for the same tree" t_self_s8
+    if [ -s "$SELF_DIR/boot-time.txt" ]; then
+        read -r a b < "$SELF_DIR/boot-time.txt"
+        ms="$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%d", (b - a) * 1000 }')"
+        info "updater boot: ${ms} ms in the guest (cache checks, selftest and activation)"
+    fi
+    size="$(stat -c %s "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz" 2>/dev/null || echo 0)"
+    info "updater package size: $size bytes"
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" >/dev/null 2>&1 || true
+    fwu_stop
+    self_enable_daemon || true
+    group_done Self
+}
+
 # --- UI mode (--ui): instead of the checks, keep the twin up with the release server, as the
 # update group leaves it, and forward the guest's LuCI to TCP 127.0.0.1:18080 of the bench's own
 # (the container's) network namespace, so the page opens in a browser through a tunnel. $W/ui.txt
@@ -1804,6 +3320,59 @@ EOF
 printf '%s\n' "\$1" > "$W/ui-tag"
 EOF
     chmod 755 "$W/ui-release.sh"
+    cat > "$W/ui-support.sh" <<EOF
+#!/bin/sh
+# Write release.json for the served tag with another support link; the bench rewrites it with
+# its own fwu_release and --support-url. In the bench's container, from the checkout root:
+#   sh tmp/qemu-bench/ui-support.sh <https url>|empty|none
+# An https URL sets support.url, empty (or "") hides the line, none leaves the field out.
+[ \$# -ge 1 ] || { echo "usage: ui-support.sh <url>|empty|none" >&2; exit 1; }
+[ "\$1" = empty ] && set -- ""
+printf '%s\n' "\$1" > "$W/ui-support"
+EOF
+    chmod 755 "$W/ui-support.sh"
+    cat > "$W/ui-restore-wait.sh" <<EOF
+#!/bin/sh
+# Make the guest show a waiting restore of the user's packages on the update page as after a
+# real update: installs tree from the served repositories, saves the package list, puts the
+# guest back to the packages of its image (see AGENTS.md, "Keep my packages without
+# reflashing"), then writes /etc/fwupdate/restore.json as a waiting restore.
+#   sh tmp/qemu-bench/ui-restore-wait.sh
+exec sh "$W/ui-guest.sh" 'sh -s' <<'EOS'
+set -e
+apk add tree >/dev/null 2>&1 || true
+/usr/libexec/fwupdate-packages save >/dev/null
+cp /rom/etc/apk/world /etc/apk/world
+apk add >/dev/null
+tag=\$(sed -n "s/^RELEASE=.//p" /etc/ax3200_release | tr -d "'")
+now=\$(date +%s)
+mkdir -p /etc/fwupdate
+printf '{"state":"waiting","target":"%s","attempts":1,"tried":%s,"next":%s,"error":"no connection to the package repositories"}\n' "\$tag" "\$now" "\$((now + 300))" > /etc/fwupdate/restore.json
+EOS
+EOF
+    chmod 755 "$W/ui-restore-wait.sh"
+    cat > "$W/ui-package.sh" <<EOF
+#!/bin/sh
+# Write release.json for the updater package good, badpage or broken, or back to the built-in
+# code (builtin); the bench writes release.json with its own fwu_release. In the bench's
+# container, from the checkout root:
+#   sh tmp/qemu-bench/ui-package.sh good|badpage|broken|builtin
+[ \$# -ge 1 ] || { echo "usage: ui-package.sh good|badpage|broken|builtin" >&2; exit 1; }
+printf '%s\n' "\$1" > "$W/ui-pkg"
+EOF
+    chmod 755 "$W/ui-package.sh"
+    cat > "$W/ui-offline.sh" <<EOF
+#!/bin/sh
+# Stop (on) or start (off) the release server of the UI session, to test a reboot without a
+# connection. In the bench's container, from the checkout root:
+#   sh tmp/qemu-bench/ui-offline.sh on|off
+case "\$1" in
+    on)  : > "$W/ui-offline" ;;
+    off) rm -f "$W/ui-offline" ;;
+    *) echo "usage: ui-offline.sh on|off" >&2; exit 1 ;;
+esac
+EOF
+    chmod 755 "$W/ui-offline.sh"
 }
 
 ui_forward() {
@@ -1819,9 +3388,21 @@ ui_forward() {
 }
 
 ui_run() {
-    local deadline now tag out
+    local deadline now tag out pkg curtag server_up=1
     section "UI mode"
-    if ! fwu_repos || ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve; then
+    if [ -z "$FWU_REPO_URLS" ] && ! fwu_repos; then
+        result "FAIL  the served package repositories for the UI session"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    if ! self_prepare_host; then
+        result "FAIL  building the updater test packages for the UI session"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_prev_serve || ! fwu_serve; then
         result "FAIL  the release server with release.json and the package repositories starts"
         FAILS=$((FAILS + 1))
         fwu_stop
@@ -1833,6 +3414,12 @@ ui_run() {
     else
         result "FAIL  the router plays $FWU_PREV and apk reads the served repositories"
         printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    if ! self_install_key; then
+        result "FAIL  installing the bench public key for the UI session"
         FAILS=$((FAILS + 1))
         fwu_stop
         return 1
@@ -1867,15 +3454,72 @@ QEMU bench UI mode: the twin is up with its release server; its LuCI is forwarde
   Commands in the bench's container, from the checkout root:
       sh tmp/qemu-bench/ui-guest.sh '<guest command>'   # run <command> in the guest as root
       sh tmp/qemu-bench/ui-release.sh <tag>             # write release.json for another tag
+      sh tmp/qemu-bench/ui-support.sh <url>|empty|none  # release.json of the served tag with
+                                                        # support.url=<url> (empty or "": no
+                                                        # line; none: no support field)
+      sh tmp/qemu-bench/ui-restore-wait.sh              # make the guest show a waiting restore
+                                                        # of the user's packages (installs and
+                                                        # saves tree, puts the image's packages
+                                                        # back; needs the served repositories)
+      sh tmp/qemu-bench/ui-package.sh good|badpage|broken|builtin
+                                                        # release.json with the updater package
+                                                        # of that case, or back to built-in
+      sh tmp/qemu-bench/ui-offline.sh on|off            # stop or start the release server
       touch tmp/qemu-bench/ui.stop                      # end the session
 
   Release server: ${FWU_URL} serves tmp/qemu-bench/fwu-srv; the released file is
       tmp/qemu-bench/fwu-srv/release.json   (now $FWU_TAG; the router plays $FWU_PREV)
+$(if [ -n "$PREV_IMAGE" ]; then printf '  Previous release twin: %s/prev/%s\n' "$FWU_URL" "$(basename "$PREV_IMAGE")"; fi)
 EOF
     while :; do
         [ -e "$W/ui.stop" ] && break
         now="$(date +%s)"
         [ "$now" -ge "$deadline" ] && break
+        if [ -e "$W/ui-offline" ]; then
+            if [ "$server_up" = 1 ]; then
+                fwu_stop
+                server_up=0
+                result "INFO  ui: release server stopped"
+            fi
+        elif [ "$server_up" = 0 ]; then
+            if fwu_serve; then
+                server_up=1
+                result "INFO  ui: release server started"
+            else
+                result "INFO  ui: release server did not start"
+            fi
+        fi
+        if [ -e "$W/ui-pkg" ]; then
+            pkg="$(tr -d ' \t\r\n' < "$W/ui-pkg")"
+            rm -f "$W/ui-pkg"
+            case "$pkg" in
+                builtin)
+                    if fwu_release "$FWU_TAG" "$FWU_SRV/release.json"; then
+                        result "INFO  ui: release.json offers $FWU_TAG without updater package"
+                        printf '%s\n' "$FWU_TAG" > "$W/ui-cur-tag"
+                    else
+                        result "INFO  ui: writing release.json for 'builtin' failed"
+                    fi ;;
+                good)
+                    if fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$SELF_DIR/fwupdate-$FWU_TAG.tar.gz"; then
+                        result "INFO  ui: release.json offers $FWU_TAG with the updater package good"
+                        printf '%s\n' "$FWU_TAG" > "$W/ui-cur-tag"
+                    else
+                        result "INFO  ui: writing release.json for 'good' failed"
+                    fi ;;
+                badpage|broken)
+                    tag="$SELF_R101"
+                    [ "$pkg" = broken ] && tag="$SELF_R100"
+                    if fwu_release "$tag" "$FWU_SRV/release.json" "-" "$SELF_DIR/fwupdate-$tag.tar.gz"; then
+                        result "INFO  ui: release.json offers $tag with the updater package $pkg"
+                        printf '%s\n' "$tag" > "$W/ui-cur-tag"
+                    else
+                        result "INFO  ui: writing release.json for '$pkg' failed"
+                    fi ;;
+                *)
+                    result "INFO  ui: ignored the package request '$pkg'" ;;
+            esac
+        fi
         if [ -s "$W/ui-tag" ]; then
             tag="$(tr -d ' \t\r\n' < "$W/ui-tag")"
             rm -f "$W/ui-tag"
@@ -1885,10 +3529,30 @@ EOF
                 *)
                     if fwu_release "$tag" "$FWU_SRV/release.json"; then
                         result "INFO  ui: release.json now offers $tag"
+                        printf '%s\n' "$tag" > "$W/ui-cur-tag"
                     else
                         result "INFO  ui: writing release.json for '$tag' failed"
                     fi ;;
             esac
+        fi
+        if [ -e "$W/ui-support" ]; then
+            sup="$(cat "$W/ui-support")"
+            rm -f "$W/ui-support"
+            curtag="$(cat "$W/ui-cur-tag" 2>/dev/null || true)"
+            [ -n "$curtag" ] || curtag="$FWU_TAG"
+            if [ "$sup" = none ]; then
+                if fwu_release "$curtag" "$FWU_SRV/release.json"; then
+                    result "INFO  ui: release.json for $curtag has no support field"
+                else
+                    result "INFO  ui: writing release.json for '$curtag' failed"
+                fi
+            else
+                if fwu_release "$curtag" "$FWU_SRV/release.json" "$sup"; then
+                    result "INFO  ui: release.json for $curtag has support.url '$sup'"
+                else
+                    result "INFO  ui: writing release.json for '$curtag' with support '$sup' failed"
+                fi
+            fi
         fi
         sleep 5
     done
@@ -1908,6 +3572,52 @@ EOF
 # does. The earlier release must then run on the kept settings, and its own updater must offer
 # this twin and return to it with Keep my packages.
 dg_release() { r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'"; }
+
+t_dg_module_off() { # the module is turned off before the return to $DG_TAG
+    local out
+    # the check started by turning the module on a moment ago may still be finishing
+    r 'for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -e /tmp/fwupdate/checking ] && break; sleep 1; done; true' || true
+    out="$(r "ubus call luci.fwupdate module '{\"on\":false}'")" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert d == {"result": "ok"}, d' || return 1
+    [ "$(r 'uci -q get fwupdate.settings.disabled')" = 1 ] ||
+        { echo "disabled is $(r 'uci -q get fwupdate.settings.disabled')"; return 1; }
+    r 'test ! -e /tmp/fwupdate' || { echo "/tmp/fwupdate is still there"; return 1; }
+}
+
+no_off_triggers() {
+    [ "$(r 'uci -q get fwupdate.settings.enabled')" = 0 ] ||
+        { echo "enabled is $(r 'uci -q get fwupdate.settings.enabled')"; return 1; }
+    r 'for f in /etc/crontabs/* /etc/hotplug.d/*/* /lib/hotplug.d/*/* /etc/rc.local; do [ -f "$f" ] && grep -q fwupdate "$f" && exit 1; done; exit 0' ||
+        { echo "a cron, hotplug or rc.local script calls fwupdate"; return 1; }
+    r "ubus call service list '{\"name\":\"fwupdate\"}'" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+inst = d.get("fwupdate", {}).get("instances", {})
+assert not inst, d'
+}
+
+t_dg_module_quiet() { # $DG_TAG on the settings of the module off: no daemon, no request for 90 s
+    local n
+    no_off_triggers || return 1
+    n="$(fwu_srv_requests)"
+    sleep 90
+    [ "$(fwu_srv_requests)" -eq "$n" ] ||
+        { echo "requests to the release server: $n -> $(fwu_srv_requests)"; return 1; }
+    no_off_triggers || return 1
+    r 'test ! -e /tmp/fwupdate' || { echo "/tmp/fwupdate exists on $DG_TAG"; return 1; }
+}
+
+t_dg_module_on() { # after the return through $DG_TAG with Keep my packages the module is on
+    [ -z "$(r 'uci -q get fwupdate.settings.disabled || true')" ] ||
+        { echo "disabled is still $(r 'uci -q get fwupdate.settings.disabled')"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.enabled')" = 1 ] ||
+        { echo "enabled is $(r 'uci -q get fwupdate.settings.enabled')"; return 1; }
+    [ "$(r 'uci -q get fwupdate.settings.notify')" = 1 ] ||
+        { echo "notify is $(r 'uci -q get fwupdate.settings.notify')"; return 1; }
+    r 'logread | grep -q "build updates turned on again: the update was installed with Keep my packages"' ||
+        { echo "the log does not say why the module turned on: $(r 'logread -e fwupdate | tail -n 5')"; return 1; }
+}
 
 t_dg_flash() {
     local got want
@@ -2033,6 +3743,7 @@ test_downgrade_group() {
         group_done Downgrade
         return
     fi
+    check "the module is turned off before the return to $DG_TAG" t_dg_module_off
     if out="$(t_dg_flash 2>&1)"; then
         result "PASS  the guest downloads the $DG_TAG image and flashes it with plain sysupgrade (settings kept); it boots $DG_TAG"
     else
@@ -2050,6 +3761,7 @@ test_downgrade_group() {
     fi
     check "$DG_TAG's first boot on the kept settings: the defaults ran, no fwupdate/uci/rpcd errors, the same settings" t_dg_first_boot
     if [ -f "$W/dg-loglines.txt" ]; then while IFS= read -r line; do info "$DG_TAG logread: $line"; done < "$W/dg-loglines.txt"; fi
+    check "$DG_TAG on the settings of the module off: no daemon, no cron or hotplug trigger and no request to the release server for 90 seconds after the boot" t_dg_module_quiet
     check "$DG_TAG's fwupdate-packages and luci.fwupdate answer on $FWU_TAG's files, no restore starts" t_dg_updater
     check "$DG_TAG installs tree from the served repository and removes luci-app-wol with apk" t_dg_user_changes
     dg_kmod_try
@@ -2065,6 +3777,7 @@ test_downgrade_group() {
         return
     fi
     check "after the return: $FWU_TAG, the settings the same, the defaults ran, a restore waits" t_fwu_after
+    check "after $DG_TAG's update with Keep my packages the module is on again: no disabled option, enabled and notify 1, the log says why" t_dg_module_on
     check "the packages are restored from the served repository and the router restarts" t_fwu_restore
     check "tree is installed again and luci-app-wol stays removed" t_dg_restored
     fwu_stop
@@ -2096,6 +3809,7 @@ if [ -n "$HOOK" ]; then
     exit "$FAILS"
 fi
 
+if [ "$GROUP_ROLE" != 1 ]; then
 info "image: $(r 'sed -n "s/^DISTRIB_DESCRIPTION=.\(.*\)/\1/p" /etc/openwrt_release'), kernel $(r uname -r)"
 info "board: $(r 'ubus call system board | jsonfilter -e "@.board_name" -e "@.model" | tr "\n" " "')"
 info "CPU flags: $(r "sed -n 's/^Features[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1")"
@@ -2126,7 +3840,7 @@ else
     skip "router Wi-Fi modules" "--official image has no AX3200 radio packages"
 fi
 
-if [ -z "$ONLY" ]; then
+if [ -z "$USER_ONLY" ]; then
 section "LAN services"
 check "DHCP lease for a named LAN client" t_lan_dhcp
 check "DNS for the router name" t_dns_router_name
@@ -2169,22 +3883,40 @@ skip "LEDs and buttons" "the QEMU virt board exposes no AX3200 LEDs or buttons"
 info "physical hardware checks were not run; a clean boot and the independent LAN/WAN checks show that their absence does not prevent the tested services"
 fi
 
+fi
+
 if [ "$SOURCE" = local ]; then
     if group_selected pppoe; then test_pppoe_group; fi
     if group_selected wifi; then test_wifi_group; fi
     if group_selected l2tp; then test_l2tp_group; fi
     if group_selected doh; then test_doh_group; fi
     if group_selected update; then test_update_group; fi
+    if group_selected self; then test_self_group; fi
+    if group_selected onoff; then test_onoff_group; fi
     if group_selected downgrade; then test_downgrade_group; fi
 else
     skip "function groups" "they test the fork's packages and defaults, which the official image lacks"
 fi
 
+if [ "$GROUP_ROLE" = 1 ]; then
+    last_group=""
+    for g in pppoe wifi l2tp doh update self onoff downgrade; do
+        group_selected "$g" && last_group="$g"
+    done
+    section "Boot log summary"
+    check "no kernel Oops, BUG, panic or segfault after the network checks (guest $GUEST_ID, after ${last_group:-unknown})" t_kernel_clean
+    check "no Unknown symbol after Wi-Fi module load (guest $GUEST_ID, after ${last_group:-unknown})" t_no_unknown_symbols
+fi
+
+if [ "$GROUP_ROLE" != 1 ]; then
 section "Boot log summary"
 check "no kernel Oops, BUG, panic or segfault after the network checks" t_kernel_clean
 check "no Unknown symbol after Wi-Fi module load" t_no_unknown_symbols
+if [ -z "${BENCH_WORKER:-}" ]; then
 info "whole-run duration: $(( ($(date +%s) - RUN_START) / 60 )) min"
 result "INFO  failed: $FAILS; skipped: $SKIPS"
+fi
+fi
 
 if [ "$SHELL_AFTER" = 1 ]; then
     log "Opening the LAN namespace shell; exit it to clean up the bench."
