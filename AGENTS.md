@@ -69,20 +69,45 @@ documents do not cover.
   rejects the antenna and distance settings (`-95` in the log); that is not a fault of the image.
 - QEMU cannot show the MT7622/MT7915 radios and WED, the PPE, the MT7531 ports, NAND/UBI, the
   U-Boot environment, LEDs and buttons, or speed. Test those on the router.
-- `tests/qemu/bench.sh` runs the base checks and the groups `pppoe`, `wifi`, `l2tp`, `doh` and
-  `update`; `--only pppoe,l2tp` runs some groups, `--official` boots the official armsr image
+- `tests/qemu/bench.sh` runs the base checks and the groups `pppoe`, `wifi`, `l2tp`, `doh`, `update`
+  and `downgrade`; `--only pppoe,l2tp` runs some groups (a list naming `update` or `downgrade` also
+  runs `doh`, whose servers their reboot waits need), `--official` boots the official armsr image
   after its `sha256sums`, `--shell` opens a shell in the LAN namespace afterwards, `--hook <file>`
   sources a Bash file after boot instead of the checks. Results and the serial console go to
-  `tmp/qemu-bench/`. A full run takes 10–15 minutes: the `doh` group reboots the guest twice
-  (the reboot leak of feed patch `0005` and its control) and `update` flashes the image with the
-  settings kept and boots it twice more. `update` needs a twin built with a release tag
+  `tmp/qemu-bench/`. A full run takes about 12 minutes, about 20 with `--prev-image`: the `doh`
+  group reboots the guest twice (the reboot leak of feed patch `0005` and its control) and `update`
+  flashes the image with the settings kept and boots it twice more; `downgrade` flashes its own
+  image and boots the guest twice more. `update` needs a twin built with a release tag
   (`AX3200_RELEASE=v25.12.6-ax3200-r99 ./build.sh --ccache --qemu`) and runs after `doh`; a twin
   without the tag skips it. In the `doh` group's `0005` capture and in the `update` group's flash
   capture no DNS lookup of the router may reach the ISP, neither a LAN query nor the router's own
   lookups; a deterministic `doh` check stops dnsmasq, restarts the NTP client in that window (a
-  procd jail binds the resolver file when it starts, so the client keeps it for its whole life)
-  and requires every jailed process to see only the local resolver. The control reboot reports
-  its own lookups without failing.
+  procd jail binds the resolver file when it starts, so the client keeps it for its whole life) and
+  requires every jailed process to see only the local resolver. The control reboot reports its own
+  lookups without failing.
+- `--prev-image <file>` serves the twin image of an earlier release at `$FWU_URL/prev/<file>` and,
+  after `update`, runs the group `downgrade` (the group needs the `doh` group's servers for its
+  reboot captures too): the guest downloads the image and flashes it with plain `sysupgrade`, the
+  settings kept, as LuCI's *Flash new firmware image* page does; the earlier release's first boot
+  must run its defaults, log no fwupdate/uci/rpcd error and keep the settings that `update`
+  compared; its `fwupdate-packages` and `luci.fwupdate` must answer on the kept files of the later
+  release without starting a restore; `apk` must install `tree` from the served repositories (the
+  shared build key) and remove `luci-app-wol`; its own `fwupdate check` must offer this twin with
+  method `auto`, and `ubus call luci.fwupdate upgrade` with *Keep my packages* must return to it,
+  the settings intact and the restore ending `done`. Without `--prev-image`, or when `update` did
+  not end on this twin with the packages restored, the group skips with the reason. The image must
+  be the twin of `v25.12.6-ax3200-r16` — the group's `DG_TAG`, which changes when the oldest
+  supported release does. Build the twin of an earlier release from its tag with the `build: add
+  armsr QEMU twin` commit (`7d94802a35`) cherry-picked and its own `AX3200_RELEASE`, e.g. for r16:
+  `git checkout v25.12.6-ax3200-r16 && git cherry-pick 7d94802a35 && AX3200_RELEASE=v25.12.6-ax3200-r16 ./build.sh --ccache --qemu`.
+- `--ui <minutes>` keeps the twin up with the release server and its r98 state instead of the
+  checks, and forwards the guest's LuCI to TCP 127.0.0.1:18080 of the bench's own (the
+  container's) network namespace, so that the update page opens in a browser through a tunnel
+  to that port. `tmp/qemu-bench/ui.txt` says how to run a command in the guest
+  (`tmp/qemu-bench/ui-guest.sh`), write a `release.json` for another tag with the bench's own
+  `fwu_release` (ask for it with `tmp/qemu-bench/ui-release.sh <tag>`) and stop the session
+  (`tmp/qemu-bench/ui.stop`); minutes are 1–240 and the option cannot be combined with
+  `--hook`, `--shell` or `--only`.
 - The ISP side of the bench runs in network namespaces of the host's kernel, so the bench needs
   root with `NET_ADMIN` and `SYS_ADMIN`, `/dev/net/tun`, `/dev/ppp` and the host modules
   `ppp_generic`, `pppoe`, `gre`, `l2tp_ppp`. In a plain Debian container:

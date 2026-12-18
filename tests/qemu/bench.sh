@@ -8,6 +8,9 @@
 #   tests/qemu/bench.sh --official      # official armsr/armv8 image for this OpenWrt release
 #   tests/qemu/bench.sh --shell          # open a LAN namespace shell after the checks
 #   tests/qemu/bench.sh --hook FILE     # source a bash hook after boot and WAN setup
+#   tests/qemu/bench.sh --ui MINUTES    # instead of the checks: keep the twin up with the release
+#                                       # server; its LuCI is forwarded to 127.0.0.1:18080
+#   tests/qemu/bench.sh --prev-image FILE  # serve an earlier release's twin; group downgrade
 #
 # QEMU cannot show the AX3200 radios/WED, PPE, MT7531 ports, NAND/UBI, U-Boot environment,
 # LEDs/buttons or hardware speed. Those are reported as skipped; no operation is run against
@@ -28,16 +31,25 @@ SOURCE=local
 SHELL_AFTER=0
 HOOK=""
 ONLY=""
+UI_MINUTES=""
+PREV_IMAGE=""
 RUN_START="$(date +%s)"
 NS_PIDS=()
 
 usage() {
     cat <<EOF
-Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update>]
+Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,downgrade>]
+          [--ui <minutes>] [--prev-image <file>]
   --official   boot the official OpenWrt $VERSION armsr/armv8 image (sha256sums checked)
   --shell      open a shell in the LAN namespace after the tests; the router stays up
   --hook FILE  source a bash snippet after boot and WAN setup instead of running the checks
-  --only GROUPS run the common boot checks and these function groups only (comma-separated)
+  --only GROUPS run the common boot checks and these function groups only (comma-separated;
+               update and downgrade also run doh, whose servers their reboot waits need)
+  --ui MINUTES instead of the checks: keep the twin and its release server up, with the twin's
+               LuCI on TCP 127.0.0.1:18080 of the bench's network namespace; the minutes end
+               it, or the ui.txt file says how to stop it
+  --prev-image FILE  serve the twin image of v25.12.6-ax3200-r16 and run the group downgrade:
+               flash it with kept settings, its own updater returns to this twin
 EOF
 }
 
@@ -47,6 +59,8 @@ while [ "$#" -gt 0 ]; do
         --shell) SHELL_AFTER=1 ;;
         --hook) HOOK="$(realpath "${2:?--hook needs a file}")"; shift ;;
         --only) ONLY="${2:?--only needs a group}"; shift ;;
+        --ui) UI_MINUTES="${2:?--ui needs minutes}"; shift ;;
+        --prev-image) PREV_IMAGE="$(realpath "${2:?--prev-image needs a file}")"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1"; usage; exit 1 ;;
     esac
@@ -55,7 +69,7 @@ done
 
 for group in ${ONLY//,/ }; do
     case "$group" in
-        pppoe|wifi|l2tp|doh|update) ;;
+        pppoe|wifi|l2tp|doh|update|downgrade) ;;
         *) echo "Unknown group for --only: $group"; usage; exit 1 ;;
     esac
 done
@@ -63,6 +77,27 @@ done
     echo "--only function groups require the local AX3200 image."; exit 1;
 }
 group_selected() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
+
+# The update and downgrade groups wait for their reboots through a probe answered over DoH, and
+# only the doh group starts those servers: an --only list naming them runs doh too.
+if [ -n "$ONLY" ] && { [[ ",$ONLY," == *",update,"* ]] || [[ ",$ONLY," == *",downgrade,"* ]]; }; then
+    [[ ",$ONLY," == *",doh,"* ]] || ONLY="doh,$ONLY"
+fi
+
+if [ -n "$UI_MINUTES" ]; then
+    case "$UI_MINUTES" in
+        *[!0-9]*|'') echo "--ui takes the number of minutes, 1 to 240."; usage; exit 1 ;;
+    esac
+    [ "$UI_MINUTES" -ge 1 ] && [ "$UI_MINUTES" -le 240 ] ||
+        { echo "--ui takes the number of minutes, 1 to 240."; usage; exit 1; }
+    [ -z "$HOOK" ] && [ "$SHELL_AFTER" = 0 ] && [ -z "$ONLY" ] ||
+        { echo "--ui cannot be combined with --hook, --shell or --only."; exit 1; }
+    [ "$SOURCE" = local ] || { echo "--ui requires the local AX3200 image."; exit 1; }
+fi
+if [ -n "$PREV_IMAGE" ]; then
+    { [ -f "$PREV_IMAGE" ] && [ -s "$PREV_IMAGE" ]; } ||
+        { echo "--prev-image: no image file at $PREV_IMAGE"; exit 1; }
+fi
 
 [ "$(id -u)" = 0 ] || { echo "Run as root with NET_ADMIN and SYS_ADMIN, /dev/net/tun and /dev/ppp."; exit 1; }
 for path in /dev/net/tun /dev/ppp; do
@@ -88,6 +123,9 @@ if [ "$SOURCE" = local ] && group_selected doh; then
 fi
 if [ "$SOURCE" = local ] && group_selected update; then
     command -v git >/dev/null || { echo "Missing update test tool: git"; exit 1; }
+fi
+if [ -n "$UI_MINUTES" ]; then
+    command -v socat >/dev/null || { echo "--ui needs socat in the bench container"; exit 1; }
 fi
 
 # The bench runs as root, while the build owns tmp/ in a normal checkout.
@@ -399,7 +437,10 @@ doh_forwarding_generated() {
 t_doh_forwarding() { wait_for 60 doh_forwarding_generated; }
 t_ntp_setting() { r 'test "$(uci -q get system.ntp.enable_server)" = 1 && uci -q get system.ntp.server | grep -q openwrt.pool.ntp.org'; }
 t_ntp_response() {
-    nsx lan python3 -I -c '
+    # One lost UDP packet should not fail the run: up to three tries of the 5 s timeout.
+    local try out
+    for try in 1 2 3; do
+        if out="$(nsx lan python3 -I -c '
 import socket, struct, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(5)
@@ -407,7 +448,13 @@ s.sendto(b"\x23" + 47 * b"\0", ("192.168.1.1", 123))
 data = s.recv(512)
 mode, seconds = data[0] & 7, struct.unpack("!I", data[40:44])[0]
 print("mode", mode, "transmit", seconds)
-sys.exit(0 if mode == 4 and seconds else 1)'
+sys.exit(0 if mode == 4 and seconds else 1)' 2>&1)"; then
+            [ "$try" -eq 1 ] || info "NTP server answered on try $try of 3"
+            return 0
+        fi
+    done
+    printf '%s\n' "$out"
+    return 1
 }
 t_packet_steering_devices() { r 'test -d /sys/class/net/eth0/queues/rx-0 && test -d /sys/class/net/eth1/queues/rx-0'; }
 t_packet_steering_default() { r 'test "$(uci -q get network.globals.packet_steering)" = 2'; }
@@ -1428,6 +1475,11 @@ test_doh_group() {
 # The group needs the doh group's CA and servers for the leak capture of the flash: run it after.
 FWU_TAG="v25.12.6-ax3200-r99"
 FWU_PREV="v25.12.6-ax3200-r98"
+# the release of the twin that --prev-image brings, and the one the group downgrade returns to
+DG_TAG="v25.12.6-ax3200-r16"
+# set by the update group when it ends with the router on FWU_TAG and the packages restored:
+# only then does the group downgrade make sense
+FWU_UPDATE_DONE=0
 FWU_IMG="bin/targets/armsr/armv8/openwrt-armsr-armv8-generic-squashfs-combined-efi.img.gz"
 FWU_SRV="$W/fwu-srv"
 FWU_URL="http://198.18.0.1:8080"
@@ -1466,6 +1518,12 @@ fwu_repos() { # serve every packages.adb of this build under $FWU_URL/repo/repo<
         i=$((i + 1))
     done
     [ "$i" -gt 0 ]
+}
+
+fwu_prev_serve() { # --prev-image: serve the earlier release's twin next to release.json
+    [ -n "$PREV_IMAGE" ] || return 0
+    mkdir -p "$FWU_SRV/prev"
+    ln -sfn "$PREV_IMAGE" "$FWU_SRV/prev/$(basename "$PREV_IMAGE")"
 }
 
 fwu_serve() {
@@ -1646,8 +1704,9 @@ t_fwu_no_leak() {
 }
 
 test_update_group() {
-    local rel line out
+    local rel line out f0
     group_start
+    f0="$FAILS"
     section "The updater, Keep my packages, sysupgrade"
     rel="$(r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'")"
     if [ -z "$rel" ]; then
@@ -1660,7 +1719,7 @@ test_update_group() {
         group_done Update
         return
     fi
-    if ! fwu_repos || ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve; then
+    if ! fwu_repos || ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_prev_serve || ! fwu_serve; then
         result "FAIL  the release server with release.json and the package repositories starts"
         FAILS=$((FAILS + 1))
         fwu_stop
@@ -1717,8 +1776,299 @@ EOS
     check "kmod-dummy, tree and the finished restore; luci-app-wol stays removed" t_fwu_restored
     check "no DNS lookup of the router reaches the ISP across the flash" t_fwu_no_leak
     if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
+    [ "$FAILS" -eq "$f0" ] && FWU_UPDATE_DONE=1
     fwu_stop
     group_done Update
+}
+
+# --- UI mode (--ui): instead of the checks, keep the twin up with the release server, as the
+# update group leaves it, and forward the guest's LuCI to TCP 127.0.0.1:18080 of the bench's own
+# (the container's) network namespace, so the page opens in a browser through a tunnel. $W/ui.txt
+# says how to run a guest command, serve release.json for another tag and stop the session.
+ui_guest_helper() {
+    cat > "$W/ui-guest.sh" <<EOF
+#!/bin/sh
+# Run a command in the QEMU guest as root, from the bench's container and checkout root:
+#   sh tmp/qemu-bench/ui-guest.sh '<guest command>'
+exec nsenter --net="/proc/\$(cat "$W/ns-lan.pid")/ns/net" -- \\
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \\
+        -o BatchMode=yes -o ConnectTimeout=5 root@192.168.1.1 "\$@"
+EOF
+    chmod 755 "$W/ui-guest.sh"
+    cat > "$W/ui-release.sh" <<EOF
+#!/bin/sh
+# Write a release tag for the update page; the bench writes release.json for it with its own
+# fwu_release. In the bench's container, from the checkout root:
+#   sh tmp/qemu-bench/ui-release.sh <tag>
+[ -n "\$1" ] || { echo "usage: ui-release.sh <release tag>" >&2; exit 1; }
+printf '%s\n' "\$1" > "$W/ui-tag"
+EOF
+    chmod 755 "$W/ui-release.sh"
+}
+
+ui_forward() {
+    # The listener is in the bench's namespace; each connection enters the LAN namespace and
+    # connects to the guest's LuCI. The single quotes around the command survive into socat's
+    # address parser, which splits its parameters at unquoted spaces.
+    socat TCP-LISTEN:18080,bind=127.0.0.1,reuseaddr,fork \
+        "EXEC:'nsenter --net=/proc/$(cat "$W/ns-lan.pid")/ns/net -- socat STDIO TCP:192.168.1.1:80'" \
+        >> "$W/ui-socat.log" 2>&1 &
+    echo "$!" > "$W/ui-socat.pid"
+    sleep 1
+    kill -0 "$(cat "$W/ui-socat.pid")" 2>/dev/null
+}
+
+ui_run() {
+    local deadline now tag out
+    section "UI mode"
+    if ! fwu_repos || ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_serve; then
+        result "FAIL  the release server with release.json and the package repositories starts"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    result "PASS  the release server with release.json and the package repositories starts"
+    if out="$(t_fwu_setup 2>&1)"; then
+        result "PASS  the router plays $FWU_PREV and apk reads the served repositories"
+    else
+        result "FAIL  the router plays $FWU_PREV and apk reads the served repositories"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    if out="$(r '/usr/libexec/fwupdate check' 2>&1)"; then
+        result "PASS  fwupdate check in the guest; the update page offers $FWU_TAG"
+    else
+        result "FAIL  fwupdate check in the guest"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    ui_guest_helper
+    if ! ui_forward; then
+        result "FAIL  the LuCI forwarder on 127.0.0.1:18080 starts"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        return 1
+    fi
+    result "PASS  the LuCI forwarder listens on TCP 127.0.0.1:18080 of the bench's network namespace"
+    deadline=$(( $(date +%s) + UI_MINUTES * 60 ))
+    cat > "$W/ui.txt" <<EOF
+QEMU bench UI mode: the twin is up with its release server; its LuCI is forwarded.
+
+  LuCI:  http://127.0.0.1:18080/cgi-bin/luci — login root with an empty password.
+         That is TCP 127.0.0.1:18080 of the bench's own (the container's) network namespace;
+         from another machine reach it through a tunnel to this port.
+
+  Until: ${UI_MINUTES} minutes ($(date -u -d "@$deadline" '+%F %T') UTC), or until ui.stop appears.
+
+  Commands in the bench's container, from the checkout root:
+      sh tmp/qemu-bench/ui-guest.sh '<guest command>'   # run <command> in the guest as root
+      sh tmp/qemu-bench/ui-release.sh <tag>             # write release.json for another tag
+      touch tmp/qemu-bench/ui.stop                      # end the session
+
+  Release server: ${FWU_URL} serves tmp/qemu-bench/fwu-srv; the released file is
+      tmp/qemu-bench/fwu-srv/release.json   (now $FWU_TAG; the router plays $FWU_PREV)
+EOF
+    while :; do
+        [ -e "$W/ui.stop" ] && break
+        now="$(date +%s)"
+        [ "$now" -ge "$deadline" ] && break
+        if [ -s "$W/ui-tag" ]; then
+            tag="$(tr -d ' \t\r\n' < "$W/ui-tag")"
+            rm -f "$W/ui-tag"
+            case "$tag" in
+                ''|*[!A-Za-z0-9._-]*)
+                    result "INFO  ui: ignored the release request '$tag'" ;;
+                *)
+                    if fwu_release "$tag" "$FWU_SRV/release.json"; then
+                        result "INFO  ui: release.json now offers $tag"
+                    else
+                        result "INFO  ui: writing release.json for '$tag' failed"
+                    fi ;;
+            esac
+        fi
+        sleep 5
+    done
+    if [ -e "$W/ui.stop" ]; then
+        result "INFO  ui: stopped with ui.stop"
+    else
+        result "INFO  ui: the ${UI_MINUTES} minutes are over"
+    fi
+    kill "$(cat "$W/ui-socat.pid")" 2>/dev/null || true
+    fwu_stop
+    return 0
+}
+
+# --- Downgrade through the updater's predecessor. --prev-image is the twin of the earlier
+# release: it is served next to release.json and flashed over the router the update group left
+# on this twin, with plain sysupgrade and the settings kept, as the Flash new firmware image page
+# does. The earlier release must then run on the kept settings, and its own updater must offer
+# this twin and return to it with Keep my packages.
+dg_release() { r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'"; }
+
+t_dg_flash() {
+    local got want
+    r "curl -fsS -o /tmp/fwupdate-prev.img.gz '$FWU_URL/prev/$(basename "$PREV_IMAGE")'" || return 1
+    got="$(r 'sha256sum /tmp/fwupdate-prev.img.gz' | cut -d' ' -f1)"
+    want="$(sha256sum "$PREV_IMAGE" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || { echo "the download has sha256 $got, the served image $want"; return 1; }
+    doh_reboot_run dgflash "$W/leak-downgrade.pcap" 600 2 r 'sysupgrade /tmp/fwupdate-prev.img.gz' || return 1
+    [ "$(dg_release)" = "$DG_TAG" ] || { echo "the release after the flash is '$(dg_release)', not $DG_TAG"; return 1; }
+}
+
+t_dg_first_boot() {
+    [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] ||
+        { echo "the first-boot scripts did not finish: $(r 'ls /etc/uci-defaults')"; return 1; }
+    r 'logread' > "$W/dg-logread.txt" 2>/dev/null || true
+    grep -Ei 'fwupdate-packages|luci\.fwupdate|\bfwupdate\b|\buci\b|\brpcd\b' "$W/dg-logread.txt" |
+        grep -iE 'error|fail' > "$W/dg-logerrors.txt" || true
+    if [ -s "$W/dg-logerrors.txt" ]; then
+        echo "logread errors of fwupdate, uci or rpcd on the $DG_TAG boot:"
+        cat "$W/dg-logerrors.txt"
+        return 1
+    fi
+    grep -Ei 'fwupdate-packages|luci\.fwupdate|\bfwupdate\b|\buci\b|\brpcd\b' "$W/dg-logread.txt" |
+        head -n 40 > "$W/dg-loglines.txt" || true
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/dg-uci-after.txt" 2>/dev/null ||
+        { echo "the uci export failed"; return 1; }
+    cmp -s "$W/fwu-uci-before.txt" "$W/dg-uci-after.txt" ||
+        { echo "the settings changed across the downgrade:"; diff -u "$W/fwu-uci-before.txt" "$W/dg-uci-after.txt" | head -n 20; return 1; }
+}
+
+t_dg_updater() {
+    local before after
+    before="$(cat "$W/dg-restore-at-boot.json" 2>/dev/null || true)"
+    r '/usr/libexec/fwupdate-packages status' > "$W/dg-pkgstatus.json" 2>&1 ||
+        { echo "fwupdate-packages status failed: $(cat "$W/dg-pkgstatus.json")"; return 1; }
+    python3 - "$W/dg-pkgstatus.json" <<'PY' || return 1
+import json, sys
+with open(sys.argv[1]) as f:
+    json.load(f)
+PY
+    ! r '/usr/libexec/fwupdate-packages pending' >/dev/null 2>&1 ||
+        { echo "a restore waits on $DG_TAG (fwupdate-packages pending exits 0)"; return 1; }
+    if r 'test -s /etc/fwupdate/restore.json'; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] not in ('pending', 'waiting', 'running')" ||
+            { echo "restore.json is active on $DG_TAG"; return 1; }
+    fi
+    r 'ubus call luci.fwupdate status' > "$W/dg-ubus.json" 2>&1 ||
+        { echo "ubus call luci.fwupdate status failed: $(cat "$W/dg-ubus.json")"; return 1; }
+    python3 - "$W/dg-ubus.json" <<'PY' || return 1
+import json, sys
+with open(sys.argv[1]) as f:
+    s = json.load(f)
+assert 'installed' in s, s
+PY
+    after="$(r 'cat /etc/fwupdate/restore.json 2>/dev/null' || true)"
+    [ "$before" = "$after" ] || { echo "restore.json changed: '$before' -> '$after'"; return 1; }
+}
+
+t_dg_user_changes() {
+    # the r16 image's own distfeeds point at downloads.openwrt.org, which the bench cannot
+    # reach; the served repositories are what this group checks
+    r ': > /etc/apk/repositories.d/distfeeds.list' || return 1
+    r 'apk add tree' || return 1
+    r 'apk del luci-app-wol luci-i18n-wol-ru' || return 1
+}
+
+dg_kmod_try() {
+    local out line
+    if out="$(r 'apk add kmod-dummy' 2>&1)"; then
+        if out="$(r 'modprobe dummy' 2>&1)"; then
+            info "kmod-dummy on $DG_TAG: installed and the module loads (the $DG_TAG kernel accepted HEAD's build)"
+        else
+            info "kmod-dummy on $DG_TAG: installed, but the module does not load: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+        fi
+    else
+        printf '%s\n' "$out" > "$W/dg-kmod.txt"
+        line="$(printf '%s\n' "$out" | grep -m1 'kernel=' || true)"
+        [ -n "$line" ] || line="$(printf '%s\n' "$out" | grep -m1 'ERROR' || true)"
+        [ -n "$line" ] || line="$(printf '%s\n' "$out" | tail -n 1)"
+        info "kmod-dummy on $DG_TAG: refused at install: $line"
+    fi
+}
+
+t_dg_upgrade() {
+    t_fwu_download || return 1
+    doh_reboot_run dgup "$W/leak-dgup.pcap" 600 2 \
+        r 'ubus call luci.fwupdate upgrade "{\"keep\":true,\"packages\":true}"' || return 1
+    [ "$(dg_release)" = "$FWU_TAG" ] || { echo "the release after the upgrade is '$(dg_release)', not $FWU_TAG"; return 1; }
+}
+
+t_dg_restored() {
+    r 'apk info -e tree >/dev/null' ||
+        { echo "tree is not installed: $(r 'apk info -e tree' 2>&1)"; return 1; }
+    if r 'apk info -e luci-app-wol >/dev/null || apk info -e luci-i18n-wol-ru >/dev/null'; then
+        echo "luci-app-wol or its translation is installed again"
+        return 1
+    fi
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" ||
+        { echo "restore.json: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"; return 1; }
+}
+
+test_downgrade_group() {
+    local line out
+    group_start
+    section "Downgrade to $DG_TAG and back"
+    if [ -z "$PREV_IMAGE" ]; then
+        skip "the downgrade to $DG_TAG and the return" "--prev-image is not given: the bench needs the $DG_TAG twin image"
+        group_done Downgrade
+        return
+    fi
+    if [ "$FWU_UPDATE_DONE" != 1 ]; then
+        skip "the downgrade to $DG_TAG and the return" "the update group did not end with the router on $FWU_TAG and the packages restored"
+        group_done Downgrade
+        return
+    fi
+    # the update group stopped the release server; start it again for the download and the checks
+    if fwu_serve; then
+        result "PASS  the release server starts again for the downgrade"
+    else
+        result "FAIL  the release server starts again for the downgrade"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Downgrade
+        return
+    fi
+    if out="$(t_dg_flash 2>&1)"; then
+        result "PASS  the guest downloads the $DG_TAG image and flashes it with plain sysupgrade (settings kept); it boots $DG_TAG"
+    else
+        result "FAIL  the guest downloads the $DG_TAG image and flashes it with plain sysupgrade (settings kept); it boots $DG_TAG"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        group_done Downgrade
+        return
+    fi
+    r 'cat /etc/fwupdate/restore.json 2>/dev/null' > "$W/dg-restore-at-boot.json" || true
+    if [ -s "$W/dg-restore-at-boot.json" ]; then
+        info "restore.json as left by the $DG_TAG boot: $(cat "$W/dg-restore-at-boot.json")"
+    else
+        info "restore.json as left by the $DG_TAG boot: (absent)"
+    fi
+    check "$DG_TAG's first boot on the kept settings: the defaults ran, no fwupdate/uci/rpcd errors, the same settings" t_dg_first_boot
+    if [ -f "$W/dg-loglines.txt" ]; then while IFS= read -r line; do info "$DG_TAG logread: $line"; done < "$W/dg-loglines.txt"; fi
+    check "$DG_TAG's fwupdate-packages and luci.fwupdate answer on $FWU_TAG's files, no restore starts" t_dg_updater
+    check "$DG_TAG installs tree from the served repository and removes luci-app-wol with apk" t_dg_user_changes
+    dg_kmod_try
+    check "$DG_TAG's fwupdate check offers $FWU_TAG with method auto" t_fwu_check
+    if out="$(t_dg_upgrade 2>&1)"; then
+        result "PASS  $DG_TAG's own updater downloads $FWU_TAG and flashes it with Keep my packages; the guest boots $FWU_TAG"
+    else
+        result "FAIL  $DG_TAG's own updater downloads $FWU_TAG and flashes it with Keep my packages; the guest boots $FWU_TAG"
+        printf '%s\n' "$out" | tail -n 8 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Downgrade
+        return
+    fi
+    check "after the return: $FWU_TAG, the settings the same, the defaults ran, a restore waits" t_fwu_after
+    check "the packages are restored from the served repository and the router restarts" t_fwu_restore
+    check "tree is installed again and luci-app-wol stays removed" t_dg_restored
+    fwu_stop
+    group_done Downgrade
 }
 
 # Capture the startup errors from logread in results.txt so failed init scripts are named.
@@ -1732,6 +2082,11 @@ report_startup_errors() {
         while IFS= read -r line; do [ -n "$line" ] && result "INFO  logread: $line"; done <<< "$output"
     fi
 }
+
+if [ -n "$UI_MINUTES" ]; then
+    ui_run || true
+    exit "$FAILS"
+fi
 
 if [ -n "$HOOK" ]; then
     log "Sourcing hook $HOOK"
@@ -1820,6 +2175,7 @@ if [ "$SOURCE" = local ]; then
     if group_selected l2tp; then test_l2tp_group; fi
     if group_selected doh; then test_doh_group; fi
     if group_selected update; then test_update_group; fi
+    if group_selected downgrade; then test_downgrade_group; fi
 else
     skip "function groups" "they test the fork's packages and defaults, which the official image lacks"
 fi
