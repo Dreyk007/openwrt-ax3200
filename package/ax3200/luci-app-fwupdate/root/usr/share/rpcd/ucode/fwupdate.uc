@@ -9,7 +9,7 @@
 import { readfile, stat, access, unlink, popen } from 'fs';
 import { cursor } from 'uci';
 import { read_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
-import { name as build_name, features, installed } from 'fwupdate.build';
+import { name as build_name, features, installed, support as build_support } from 'fwupdate.build';
 import { is_off, turn_off, turn_on } from 'fwupdate.onoff';
 
 const PACKAGES = '/usr/libexec/fwupdate-packages';
@@ -67,9 +67,18 @@ function restore_status() {
 	return rs;
 }
 
+// the support link: status.json's when the key is there, else the build's, else none
+function support() {
+	const st = read_json(STATUS);
+	if (st && type(st) == 'object' && ('support' in st))
+		return st.support;
+	return build_support || '';
+}
+
 function status() {
 	if (is_off())
-		return { off: true, installed: installed(), build: { name: build_name, features: features } };
+		return { off: true, installed: installed(), build: { name: build_name, features: features },
+			support: support() };
 	const c = cursor();
 	const asu = asu_installed() ? true : false;
 	const dl = read_json(DOWNLOAD);
@@ -83,6 +92,7 @@ function status() {
 		off: false,
 		installed: installed(),
 		build: { name: build_name, features: features },
+		support: support(),
 		status: read_json(STATUS),
 		download: dl,
 		checking: running(CHECKING),

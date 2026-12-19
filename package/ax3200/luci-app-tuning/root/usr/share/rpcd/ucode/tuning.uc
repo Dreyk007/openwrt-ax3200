@@ -12,6 +12,9 @@ import { init_enabled } from 'luci.sys';
 const MODULES_CONF = '/etc/modules.conf';
 const WED_PARAM = '/sys/module/mt7915e/parameters/wed_enable';
 const CPUFREQ = '/sys/devices/system/cpu/cpufreq/policy0/';
+// the updater's files, read directly: no dependency on luci-app-fwupdate
+const FWUPDATE_STATUS = '/tmp/fwupdate/status.json';
+const FWUPDATE_BUILD = '/usr/share/fwupdate/build.json';
 
 const PROFILES = {
 	balanced:   { offload: 'hardware', wed: true,  bridger: false, steering: '2', governor: 'schedutil',   sqm: false },
@@ -126,6 +129,46 @@ function bridger_hw_flows() {
 	return count(text, 'in_hw');
 }
 
+function json_file(path) {
+	const s = readfile(path);
+	if (s == null)
+		return null;
+	try {
+		return json(s);
+	}
+	catch (e) {
+		return null;
+	}
+}
+
+// the same rule as the updater's support link: "" hides the line, an https URL up to 200
+// characters without whitespace, quotes or angle brackets
+function support_url(u) {
+	if (type(u) != 'string')
+		return null;
+	if (u == '')
+		return '';
+	if (length(u) > 200 || index(u, 'https://') != 0 || match(u, /[[:space:]"'<>]/))
+		return null;
+	return u;
+}
+
+function support() {
+	const st = json_file(FWUPDATE_STATUS);
+	if (type(st) == 'object' && ('support' in st)) {
+		const u = support_url(st.support);
+		if (u != null)
+			return u;
+	}
+	const b = json_file(FWUPDATE_BUILD);
+	if (type(b) == 'object') {
+		const u = support_url(b.support);
+		if (u != null)
+			return u;
+	}
+	return '';
+}
+
 function status() {
 	const c = cursor();
 	const cur = current(c);
@@ -133,6 +176,7 @@ function status() {
 	const wed_running = read_trim(WED_PARAM);
 
 	return {
+		support: support(),
 		profile: match_profile(cur),
 		saved_profile: c.get('tuning', 'settings', 'profile'),
 		settings: cur,

@@ -220,6 +220,9 @@ msgstr ""
 msgid "Some of your packages could not be installed."
 msgstr ""
 
+msgid "Support the project"
+msgstr ""
+
 msgid "System → Backup / Flash Firmware"
 msgstr ""
 
@@ -425,4 +428,7 @@ msgid "the release information could not be read"
 msgstr ""
 
 msgid "the secure connection to GitHub could not be verified: check the router's time"
+msgstr ""
+
+msgid "☕ Enjoying this build?"
 msgstr ""

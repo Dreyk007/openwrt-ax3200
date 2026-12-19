@@ -9,7 +9,7 @@ GitHub passes its values in and can switch *Keep my packages* off.
 
 ## What a build provides
 
-Four options, shown under this package in `menuconfig`:
+Five options, shown under this package in `menuconfig`:
 
 | Option | Meaning | Example |
 |---|---|---|
@@ -17,12 +17,14 @@ Four options, shown under this package in `menuconfig`:
 | `CONFIG_FWUPDATE_ID` | the id in the release tag `vX.Y.Z-<id>-rN` and in the release file; letters, digits and `_` — **required** | `ax3200` |
 | `CONFIG_FWUPDATE_PROTECTED` | space-separated packages of the build that *Keep my packages* never removes | `luci-app-tuning` |
 | `CONFIG_FWUPDATE_PACKAGES` | *Keep my packages* (default on) | `y` |
+| `CONFIG_FWUPDATE_SUPPORT_URL` | the project's support page, shown as one line on the update page until a `release.json` names another one; empty: no line | `https://dreyk007.github.io/support/` |
 
-The build stops with a message while `ID` is empty. The package writes the values to
-`/usr/share/fwupdate/build.json` at build time:
+The build stops with a message while `ID` is empty, and when `SUPPORT_URL` is neither
+empty nor an `https://` URL. The package writes the values to `/usr/share/fwupdate/build.json` at
+build time:
 
 ```json
-{"name":"AX3200 / AX6S","id":"ax3200","protected":["luci-app-tuning"],"features":{"packages":true}}
+{"name":"AX3200 / AX6S","id":"ax3200","protected":["luci-app-tuning"],"features":{"packages":true},"support":"https://dreyk007.github.io/support/"}
 ```
 
 The updater reads them only from there. From the id follow the release file `/etc/<id>_release`
@@ -48,8 +50,10 @@ the modular updater, whose release file may name none.
 `release.json` comes from `.github/scripts/fwupdate-release-json.py` (carried in this repository; another build can copy it): it
 publishes, under the GitHub release of a tag, the sysupgrade image with its size and SHA256,
 the list of releases with their changes, and per release how it may be installed (`auto`,
-`reset`, `manual`). The updater reads `release.json` of the latest release; the hidden uci
-option `fwupdate.settings.url` points it at a test server instead.
+`reset`, `manual`). With `--support-url` it also writes `"support": {"url": "<url>"}` (an empty
+URL hides the support line; without the option the field is left out). The updater reads
+`release.json` of the latest release; the hidden uci option `fwupdate.settings.url` points it at
+a test server instead.
 
 ## Commands
 
@@ -95,6 +99,33 @@ verified (same tag and SHA256, same upgrade method, `firmware.bin` still there),
 image and downloads again, or stops with `changed` when another release is the latest now or the
 upgrade method changed.
 
+## The support link
+
+`CONFIG_FWUPDATE_SUPPORT_URL` is the build's default support link; empty means no line. A release
+can name another one or hide the line without new firmware through `release.json`:
+
+```json
+"support": { "url": "https://example.org/support/" }
+```
+
+`fwupdate-release-json.py --support-url <url>` writes the field (empty to hide the line; without
+the option the field is left out). `check()` stores a valid link in `status.json` as `support`:
+
+| `release.json` | `status.json` |
+|---|---|
+| `support.url` a string, `https://`, at most 200 characters, no whitespace, `"`, `'`, `<` or `>` | `support: <url>` |
+| `support.url` exactly `""` | `support: ""` (no line) |
+| no `support`, or any other value (http, `javascript:`, too long, not a string) | no `support` key (the default) |
+
+A failed check keeps the old `support`, like the other kept keys. The plugin's `status` answers
+with `status.json`'s `support` when the key is there, the empty string included; otherwise
+`build.json`'s `support`; otherwise `""`. While the module is off there is no `status.json`, so it
+is the build's value. The update page shows the line under its description when it is not empty:
+"☕ Enjoying this build? Support the project" (in the language of LuCI). The *Operating mode*
+page of `luci-app-tuning` reads `/tmp/fwupdate/status.json` and then
+`/usr/share/fwupdate/build.json` itself (validating the value the same way) and shows the same
+line without depending on this package.
+
 ## The off switch
 
 `fwupdate.settings.disabled` turns the whole update module off: `'1'` is off, absent or any
@@ -118,7 +149,7 @@ While the module is off: the init script starts neither the daemon nor the packa
 `/usr/libexec/fwupdate` (`check`, `download`) and `/usr/libexec/fwupdate-packages` (`restore`,
 `retry`, `save`, `request`) log `build updates are off` and exit 1 (the other packages commands
 read or clean local files and work as before); every ubus method but `status` and `module`
-answers `{"error":"off"}`; `status` answers only `off`, `installed` and `build`; the Overview
+answers `{"error":"off"}`; `status` answers only `off`, `installed`, `build` and `support`; the Overview
 page shows no notice; the page shows the switch and how to update by hand.
 
 A return through an older release: a `requested` restore that becomes `pending` in
@@ -133,7 +164,7 @@ Under `/tmp/fwupdate` (recreated per boot):
 
 | File | Fields |
 |---|---|
-| `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes) |
+| `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes), `support` (the release's link when it names a valid one) |
 | `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `tag`, `size`, `done`, `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
 
@@ -153,7 +184,7 @@ settings backup:
 `download.json`, the restore state (with the feature and a `pending` or `waiting` restore,
 `packages.saved` lists the added names of `/etc/fwupdate/packages.json`), and `build` (`name`,
 `features`) from `build.json`; while
-the module is off only `off: true`, `installed`, `build` (and no settings or state files);
+the module is off only `off: true`, `installed`, `build`, `support` (and no settings or state files);
 `module {on}` — turn the module off (`turn_off()`, answers `{"result":"ok"}` or
 `{"error":"busy"}`) or on (`turn_on()` and a check at once); `check {max_age}` — start a check
 in the background; `download`; `discard`; `upgrade {keep, packages}` — keep the settings
@@ -167,7 +198,7 @@ is off every method but `status` and `module` answers `{"error":"off"}`.
 
 Copy `package/ax3200/luci-app-fwupdate/` (the directory name is up to you, but the files under
 `/usr/libexec/` and the rpcd object are named) into another build's `package/` tree, set the
-four options, and have the build write `/etc/<id>_release` (with `REPO`) and publish `release.json` with
+five options, and have the build write `/etc/<id>_release` (with `REPO`) and publish `release.json` with
 `fwupdate-release-json.py --id <id>`. With `CONFIG_FWUPDATE_PACKAGES` off the package leaves
 out `fwupdate-packages`, the `packages.uc` and `packages_api.uc` modules, the `packages.js` page
 part, the uci-defaults script and the keep.d entry, and everything else works without them.

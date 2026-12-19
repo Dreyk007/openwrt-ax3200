@@ -1,8 +1,9 @@
 // The update check: fetches release.json (the hidden url option overrides the GitHub URL),
 // validates it and writes /tmp/fwupdate/status.json — whether there is a newer release, what
-// changed and how it may be installed (auto, reset, manual). Reads /etc/config/fwupdate, the
-// release file through fwupdate.build and /tmp/fwupdate/download.json; writes status.json and
-// removes a download that no longer matches the latest release.
+// changed, how it may be installed (auto, reset, manual) and the release's support link, when
+// it names a valid one. Reads /etc/config/fwupdate, the release file through fwupdate.build
+// and /tmp/fwupdate/download.json; writes status.json and removes a download that no longer
+// matches the latest release.
 
 'use strict';
 
@@ -20,6 +21,19 @@ export function method(r) {
 	// an upgrade method this version does not know: never install it with the button
 	return (r.upgrade in METHODS) ? r.upgrade : 'manual';
 };
+
+// the support link of release.json: "" to hide the line, an https URL up to 200 characters
+// without whitespace, quotes or angle brackets, or null (no link of the release)
+function valid_support(s) {
+	if (type(s) != 'object' || type(s.url) != 'string')
+		return null;
+	const u = s.url;
+	if (u == '')
+		return '';
+	if (length(u) > 200 || index(u, 'https://') != 0 || match(u, /[[:space:]"'<>]/))
+		return null;
+	return u;
+}
 
 function valid_release(rel, prefix) {
 	if (type(rel) != 'object' || !tag_key(rel.tag) || type(rel.releases) != 'array')
@@ -51,7 +65,7 @@ export function check(tmp) {
 
 	if (err || !valid_release(rel, prefix)) {
 		// keep what the last successful check found
-		for (let k in [ 'latest', 'local', 'update', 'method', 'releases', 'success' ])
+		for (let k in [ 'latest', 'local', 'update', 'method', 'releases', 'success', 'support' ])
 			if (k in old)
 				st[k] = old[k];
 		const st_err = (err == 'stalled') ? 'network' : (err == 'space') ? 'response' : err;
@@ -89,6 +103,9 @@ export function check(tmp) {
 		tag: r.tag, date: r.date, url: r.url, upgrade: method(r), note: r.note, note_url: r.note_url,
 		changes: filter(r.changes || [], (c) => type(c) == 'object' && type(c.subject) == 'string')
 	}));
+	const sup = valid_support(rel.support);
+	if (sup != null)
+		st.support = sup;
 
 	// an image downloaded for another release, or another image of it, is of no use any more
 	const dl = read_json(DOWNLOAD);

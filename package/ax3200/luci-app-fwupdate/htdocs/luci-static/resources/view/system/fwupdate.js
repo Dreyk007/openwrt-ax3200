@@ -78,6 +78,7 @@ return view.extend({
 				E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 				E('div', { 'class': 'cbi-map-descr' },
 					_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
+				common.supportLine(this.data.support) || '',
 				E('div', { 'id': 'fwupdate-asu' }),
 				E('div', { 'class': 'cbi-section' }, [ E('h3', _('Installed firmware')), E('div', { 'id': 'fwupdate-installed' }) ]),
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-packages' }),
@@ -122,6 +123,7 @@ return view.extend({
 			E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
+			common.supportLine(this.data.support) || '',
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', _('Settings')),
 				this.switchRow()

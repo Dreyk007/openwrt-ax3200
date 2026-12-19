@@ -175,6 +175,10 @@ return view.extend({
 			E('h2', _('Operating mode')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Sets flow offloading, WED, bridger, packet steering, the CPU frequency governor and SQM together, as modes tested on this router.')),
+			this.status.support ? E('div', { 'class': 'cbi-map-descr' }, [
+				_('☕ Enjoying this build?'), ' ',
+				E('a', { 'href': this.status.support, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
+			]) : '',
 			E('div', { 'id': 'tuning-reboot' }),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Current state')), E('div', { 'id': 'tuning-state' }) ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Modes')), E('div', { 'id': 'tuning-cards' }) ]),

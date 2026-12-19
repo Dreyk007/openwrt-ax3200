@@ -223,6 +223,9 @@ msgstr "После обновления часть ваших пакетов у�
 msgid "Some of your packages could not be installed."
 msgstr "Часть ваших пакетов установить не удалось."
 
+msgid "Support the project"
+msgstr "Поддержите проект"
+
 msgid "System → Backup / Flash Firmware"
 msgstr "Система → Восстановление / Обновление"
 
@@ -429,3 +432,6 @@ msgstr "не удалось прочитать сведения о версии"
 
 msgid "the secure connection to GitHub could not be verified: check the router's time"
 msgstr "не удалось проверить защищённое соединение с GitHub: проверьте время на роутере"
+
+msgid "☕ Enjoying this build?"
+msgstr "☕ Нравится сборка?"

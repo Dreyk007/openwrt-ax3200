@@ -1,5 +1,6 @@
 'use strict';
 'require rpc';
+'require dom';
 'require baseclass';
 
 /* What the update page and the Overview notice share: the rpc calls, the constants, the date
@@ -107,6 +108,16 @@ function downloadError(dl) {
 	}
 }
 
+/* the support link line under a page description, null when there is no link */
+function supportLine(url) {
+	if (!url)
+		return null;
+	return E('div', { 'class': 'cbi-map-descr' }, [
+		_('☕ Enjoying this build?'), ' ',
+		E('a', { 'href': url, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
+	]);
+}
+
 /* a restore that has just ended and restarts the router in a moment */
 function rebootPending(d) {
 	const pk = d && d.packages;
@@ -127,5 +138,5 @@ return baseclass.extend({
 	callPackagesRetry, callPackagesCancel, callPackagesDismiss, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
-	names, downloadError, rebootPending, feature
+	names, downloadError, rebootPending, feature, supportLine
 });

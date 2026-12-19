@@ -38,6 +38,13 @@ config FWUPDATE_PACKAGES
 	help
 	  Installs the packages a user added back after an update and removes again the
 	  packages they removed. Off: the package leaves out the files of this feature.
+
+config FWUPDATE_SUPPORT_URL
+	string "Support link"
+	default ""
+	help
+	  The project's support page, shown as one line on the update page until a
+	  release.json names another one. Empty: no line.
 endef
 
 PKG_LICENSE:=Apache-2.0
@@ -45,9 +52,9 @@ PKG_MAINTAINER:=Dreyk <dreyksmail@gmail.com>
 # A change of one of the build values reruns the prepare step (which writes build.json into
 # the prepared tree) and rebuilds the package; luci.mk appends its own list to the second one.
 PKG_PREPARED_DEPENDS:=CONFIG_FWUPDATE_NAME CONFIG_FWUPDATE_ID \
-	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES
+	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL
 PKG_CONFIG_DEPENDS:=CONFIG_FWUPDATE_NAME CONFIG_FWUPDATE_ID \
-	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES
+	CONFIG_FWUPDATE_PROTECTED CONFIG_FWUPDATE_PACKAGES CONFIG_FWUPDATE_SUPPORT_URL
 
 # The build values /usr/share/fwupdate/build.json that the updater reads at run time, written
 # into the prepared root tree right after luci.mk copied it (Build/Prepare/<name> is its hook);
@@ -60,6 +67,7 @@ ifneq ($(FWUPDATE_PROT_JSON),)
 FWUPDATE_PROT_JSON:=$(patsubst %,\"%\",$(subst $(space),$(comma),$(FWUPDATE_PROT_JSON)))
 endif
 FWUPDATE_FEAT_PACKAGES:=$(if $(filter y,$(call qstrip,$(CONFIG_FWUPDATE_PACKAGES))),true,false)
+FWUPDATE_SUPPORT:=$(call qstrip,$(CONFIG_FWUPDATE_SUPPORT_URL))
 
 define Build/Prepare/luci-app-fwupdate
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)/root/usr/share/fwupdate
@@ -67,9 +75,11 @@ define Build/Prepare/luci-app-fwupdate
 		echo "luci-app-fwupdate: FWUPDATE_ID (CONFIG_FWUPDATE_ID) is empty; set the build's release id, the vX.Y.Z-<id>-rN part of the release tags." >&2; exit 1; }
 	@printf '%s' "$(call qstrip,$(CONFIG_FWUPDATE_ID))" | grep -Eq '^[A-Za-z0-9_]+$$$$' || { \
 		echo "luci-app-fwupdate: FWUPDATE_ID (CONFIG_FWUPDATE_ID) may only contain letters, digits and _." >&2; exit 1; }
-	printf '{"name":"%s","id":"%s","protected":[%s],"features":{"packages":%s}}\n' \
+	@[ -z "$(FWUPDATE_SUPPORT)" ] || printf '%s' "$(FWUPDATE_SUPPORT)" | grep -Eq '^https://[^[:space:]]+$$$$' || { \
+		echo "luci-app-fwupdate: FWUPDATE_SUPPORT_URL (CONFIG_FWUPDATE_SUPPORT_URL) must be empty or an https:// URL." >&2; exit 1; }
+	printf '{"name":"%s","id":"%s","protected":[%s],"features":{"packages":%s},"support":"%s"}\n' \
 		"$(call qstrip,$(CONFIG_FWUPDATE_NAME))" "$(call qstrip,$(CONFIG_FWUPDATE_ID))" \
-		"$(FWUPDATE_PROT_JSON)" "$(FWUPDATE_FEAT_PACKAGES)" \
+		"$(FWUPDATE_PROT_JSON)" "$(FWUPDATE_FEAT_PACKAGES)" "$(FWUPDATE_SUPPORT)" \
 		> $(PKG_BUILD_DIR)/root/usr/share/fwupdate/build.json
 ifeq ($(FWUPDATE_FEAT_PACKAGES),false)
 	rm -f $(PKG_BUILD_DIR)/root/usr/libexec/fwupdate-packages \

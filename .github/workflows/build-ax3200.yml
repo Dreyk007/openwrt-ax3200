@@ -176,9 +176,11 @@ jobs:
           if [ -n "$prev" ]; then
             gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern release.json --output prev-release.json 2> /dev/null || true
           fi
+          support_url="$(sed -n 's/^CONFIG_FWUPDATE_SUPPORT_URL="\(.*\)"$/\1/p' ax3200.config)"
           python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$tag" --commit "$GITHUB_SHA" --repo-url "$url" \
             --image "release/$prefix-squashfs-sysupgrade.itb" --prev-tag "$prev" --prev-json prev-release.json \
-            --upgrade "$UPGRADE" --note-en "$NOTE_EN" --note-ru "$NOTE_RU" --upgrade-url "$UPGRADE_URL" > release/release.json
+            --upgrade "$UPGRADE" --note-en "$NOTE_EN" --note-ru "$NOTE_RU" --upgrade-url "$UPGRADE_URL" \
+            --support-url "$support_url" > release/release.json
           # GitHub lists the assets below the notes, so the notes start with direct links to
           # the two images most people need and keep everything else in collapsed sections.
           link() { echo "[\`…${1#"$prefix"}\`]($url/releases/download/$tag/$1)"; }

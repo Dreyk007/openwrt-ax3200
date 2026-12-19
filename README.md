@@ -4,7 +4,7 @@
 
 # OpenWrt 25.12.6 — Optimized Custom Build for Xiaomi AX3200 / Redmi AX6S
 
-[![Download the latest release](https://img.shields.io/github/v/release/Dreyk007/openwrt-ax3200?style=for-the-badge&label=Download&color=2ea44f)](https://github.com/Dreyk007/openwrt-ax3200/releases/latest) [![Installation](https://img.shields.io/badge/Installation-0969da?style=for-the-badge)](#installation)
+[![Download the latest release](https://img.shields.io/github/v/release/Dreyk007/openwrt-ax3200?style=for-the-badge&label=Download&color=2ea44f)](https://github.com/Dreyk007/openwrt-ax3200/releases/latest) [![Installation](https://img.shields.io/badge/Installation-0969da?style=for-the-badge)](#installation) [![Support](https://img.shields.io/badge/Support-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://dreyk007.github.io/support/)
 
 **Which file to download:**
 * **first installation** from the stock firmware: the file ending in `factory.bin`;
@@ -21,7 +21,7 @@ The goal of the build is **line-rate 1 Gbps wired and Wi-Fi 6 throughput, low la
 > [!WARNING]
 > Wi-Fi is **enabled on first boot with the public default password `12345678`** and the web interface has **no root password**. Set both right after flashing (LuCI → *System → Administration* and *Network → Wireless*).
 
-**Contents:** [Highlights](#highlights) · [Installation](#installation) · [Key changes](#key-changes) · [Operating modes](#operating-modes) · [Firmware updates](#firmware-updates) · [SQM or hardware offloading?](#sqm-or-hardware-offloading) · [Wi-Fi 160 MHz and VR](#wi-fi-at-160-mhz-he160-and-vr-streaming) · [Pre-installed packages](#pre-installed-packages) · [Sent upstream](#sent-upstream) · [Building](BUILDING.md) · [Updating to a new release](UPGRADING.md) · [Research and measurements](RESEARCH.md)
+**Contents:** [Highlights](#highlights) · [Installation](#installation) · [Key changes](#key-changes) · [Operating modes](#operating-modes) · [Firmware updates](#firmware-updates) · [SQM or hardware offloading?](#sqm-or-hardware-offloading) · [Wi-Fi 160 MHz and VR](#wi-fi-at-160-mhz-he160-and-vr-streaming) · [Pre-installed packages](#pre-installed-packages) · [Sent upstream](#sent-upstream) · [Building](BUILDING.md) · [Updating to a new release](UPGRADING.md) · [Research and measurements](RESEARCH.md) · [Support the Project](#support-the-project)
 
 ---
 
@@ -80,6 +80,9 @@ Commands on the router are run over SSH: `ssh root@192.168.1.1` (built into Linu
 9. Open `http://192.168.1.1` (user `root`, no password), set a root password and change the Wi-Fi password.
 
 If the exploit does not work with your stock firmware version, see the wiki for the alternatives (stock firmware with telnet, `netmode 4` methods, UART).
+
+<p align="center">❤️ Installed and everything works?</p>
+<p align="center"><a href="https://dreyk007.github.io/support/"><img src="https://img.shields.io/badge/Support_the_project-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Support the project"></a></p>
 
 ### B. Upgrade from OpenWrt 24.10 / 25.12
 The settings are kept. From r15 on the router can do this by itself: *System → Build updates*; for earlier releases of this build (r6–r14), use the update command in [Firmware updates](#firmware-updates).
@@ -290,7 +293,7 @@ The best acceleration settings depend on how the router is used. LuCI → *Syste
 
 ## Firmware Updates
 
-From r10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *System → Build updates* lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The check can be turned off or set to another interval on the same page.
+From r10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *System → Build updates* lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The interval can be changed on the same page, and build updates can be turned off completely there: the router then asks GitHub for nothing, and the firmware is updated by hand.
 
 This is standard OpenWrt behaviour: an update removes the packages you installed yourself. With **Keep my packages** next to the update button (on by default), the router installs them again once it is online after the update, and repeats replacements of image packages, such as `dnsmasq-full` instead of `dnsmasq`; services you had turned off stay off. Packages installed not from a repository (from a file or by an install script) have to be installed again by hand: the page lists them. After installing them, the router restarts once, so that they start as after a normal boot. An update made another way (*Backup / Flash Firmware*, `sysupgrade`) does not restore packages.
 
@@ -403,6 +406,13 @@ Fixes that matter beyond this build go to the OpenWrt developers. Once one is in
 [BUILDING.md](BUILDING.md): `build.sh`, GitHub Actions, a manual build and changing the configuration.
 
 ---
+
+## <a id="support-the-project"></a>❤️ Support the Project
+
+<div align="center"><table><tr><td align="center">
+<p align="center">If this build is useful to you, you can support its development. Thank you!</p>
+<p align="center"><a href="https://dreyk007.github.io/support/"><img src="https://img.shields.io/badge/Support_the_project-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Support the project" width="248"></a></p>
+</td></tr></table></div>
 
 ## About OpenWrt Project
 
