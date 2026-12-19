@@ -1,6 +1,6 @@
 {
 	"admin/system/fwupdate": {
-		"title": "AX3200 / AX6S build updates",
+		"title": "Build updates",
 		"order": 71,
 		"action": {
 			"type": "view",

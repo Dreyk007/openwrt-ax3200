@@ -1504,7 +1504,7 @@ fwu_release() { # <tag> <out>: the release.json that the workflow script would p
     img="$FWU_SRV/releases/download/$1/$(basename "$FWU_IMG")"
     mkdir -p "$(dirname "$img")"
     ln -sfn "$PWD/$FWU_IMG" "$img"
-    bench_git python3 .github/scripts/ax3200-release-json.py --tag "$1" \
+    bench_git python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$1" \
         --commit "$(bench_git git rev-parse HEAD)" --repo-url "$FWU_URL" --image "$img" > "$2"
 }
 

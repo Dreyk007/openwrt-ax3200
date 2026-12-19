@@ -82,7 +82,7 @@ Commands on the router are run over SSH: `ssh root@192.168.1.1` (built into Linu
 If the exploit does not work with your stock firmware version, see the wiki for the alternatives (stock firmware with telnet, `netmode 4` methods, UART).
 
 ### B. Upgrade from OpenWrt 24.10 / 25.12
-The settings are kept. From r15 on the router can do this by itself: *System → AX3200 / AX6S build updates*; for earlier releases of this build (r6–r14), use the update command in [Firmware updates](#firmware-updates).
+The settings are kept. From r15 on the router can do this by itself: *System → Build updates*; for earlier releases of this build (r6–r14), use the update command in [Firmware updates](#firmware-updates).
 
 1. Download `openwrt-mediatek-mt7622-xiaomi_redmi-router-ax6s-squashfs-sysupgrade.itb` from the [latest release](https://github.com/Dreyk007/openwrt-ax3200/releases/latest).
 2. In LuCI open *System → Backup / Flash Firmware*, click *Flash image...* under *Flash new firmware image*, choose the file and click *Upload*.
@@ -290,7 +290,7 @@ The best acceleration settings depend on how the router is used. LuCI → *Syste
 
 ## Firmware Updates
 
-From r10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *System → AX3200 / AX6S build updates* lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The check can be turned off or set to another interval on the same page.
+From r10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *System → Build updates* lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The check can be turned off or set to another interval on the same page.
 
 This is standard OpenWrt behaviour: an update removes the packages you installed yourself. With **Keep my packages** next to the update button (on by default), the router installs them again once it is online after the update, and repeats replacements of image packages, such as `dnsmasq-full` instead of `dnsmasq`; services you had turned off stay off. Packages installed not from a repository (from a file or by an install script) have to be installed again by hand: the page lists them. After installing them, the router restarts once, so that they start as after a normal boot. An update made another way (*Backup / Flash Firmware*, `sysupgrade`) does not restore packages.
 
@@ -377,7 +377,7 @@ Measured with a 2×2 HE160 laptop as the headset about 1 m from the router (link
   * `luci-app-watchcat` (*Services → Watchcat*): when none of `1.1.1.1`, `8.8.8.8` and `9.9.9.9` has answered for 4 minutes, the router reconnects to the internet, and again every 4–5 minutes until they answer. This brings back, for example, a PPPoE connection that stays up but passes no traffic. The package default instead rebooted the router after 6 hours without a reply from `8.8.8.8` alone. Watchcat settings you changed yourself are kept, and with an L2TP or PPTP connection the package default stays;
   * `luci-app-ddns`: its autostart is off while no DDNS service is enabled (set up a service, then *Services → Dynamic DNS → Start DDNS*). With a LuCI fix ([openwrt/luci#9154](https://github.com/openwrt/luci/pull/9154)): without internet the DDNS status no longer leaves LuCI's Overview empty for 10 s per service;
   * `luci-app-tuning`: operating modes (*System → Operating mode*), a package of this build in `package/ax3200/`. It replaces `luci-app-cpufreq` of earlier builds: the CPU frequency governor is set on the same page;
-  * `luci-app-fwupdate`: firmware updates (*System → AX3200 / AX6S build updates*), a package of this build in `package/ax3200/`;
+  * `luci-app-fwupdate`: firmware updates (*System → Build updates*), a package of this build in `package/ax3200/`;
   * `bridger`: wired → Wi-Fi traffic in hardware, off by default, enabled by the *Maximum throughput* mode ([section 2](#2-hardware-nat-and-wi-fi-6-acceleration-hfo--wed)).
 * **Monitoring and diagnostics:** `luci-app-nlbwmon` (per-client traffic accounting), `luci-app-statistics` (`collectd` graphs of CPU load and frequency, RAM, `br-lan`/`wan`, Wi-Fi, conntrack, hardware sensors and the MT7915E temperature; the `wan` graph includes offloaded traffic, see [Interface graphs with offloading](#2-hardware-nat-and-wi-fi-6-acceleration-hfo--wed)), `luci-app-ttyd` (web terminal), CLI tools `htop`, `nano`, `curl`, `iperf3`, `ethtool`, `tcpdump-mini`, `bind-dig`, `mtr-nojson` and the full `ip` command (`ip-full`, which packages such as Steer of Zapret Manager need).
 

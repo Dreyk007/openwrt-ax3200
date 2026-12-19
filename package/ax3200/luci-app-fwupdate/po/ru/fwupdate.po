@@ -7,14 +7,17 @@ msgstr ""
 msgid "\"Try again\" installs the missing packages once more, e.g. after they appear in the repositories or space is freed."
 msgstr "«Повторить» ещё раз попробует установить недостающие пакеты, например когда они появятся в репозиториях или освободится место."
 
+msgid "%s build updates"
+msgstr "Обновления сборки %s"
+
 msgid "(and %d packages they need)"
 msgstr "(и нужные им пакеты: %d)"
 
-msgid "A new release of the AX3200 / AX6S build is available: %s."
-msgstr "Вышла новая версия сборки для AX3200 / AX6S: %s."
+msgid "A new release of the %s build is available: %s."
+msgstr "Вышла новая версия сборки для %s: %s."
 
-msgid "AX3200 / AX6S build updates"
-msgstr "Обновления сборки AX3200 / AX6S"
+msgid "A new release of this build is available: %s."
+msgstr "Вышла новая версия этой сборки: %s."
 
 msgid "After every start of the router and then at the interval below. Nothing is installed without you."
 msgstr "После каждого включения роутера и затем с интервалом ниже. Без вас ничего не устанавливается."
@@ -27,6 +30,9 @@ msgstr "Попыток: %d, последняя — %s."
 
 msgid "Attended Sysupgrade is installed. It offers official OpenWrt firmware, which does not include the changes of this build. Update this build on this page."
 msgstr "Установлен Attended Sysupgrade. Он предлагает официальную прошивку OpenWrt, в которой нет изменений этой сборки. Обновляйте эту сборку на этой странице."
+
+msgid "Build updates"
+msgstr "Обновления сборки"
 
 msgid "Cancel"
 msgstr "Отмена"
@@ -381,6 +387,9 @@ msgstr "раз в неделю"
 
 msgid "release page on GitHub"
 msgstr "страница версии на GitHub"
+
+msgid "the firmware does not name the GitHub repository of its releases"
+msgstr "в прошивке не указан репозиторий GitHub с её релизами"
 
 msgid "the key of its repository is missing"
 msgstr "нет ключа его репозитория"

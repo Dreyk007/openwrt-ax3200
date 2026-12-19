@@ -2,11 +2,16 @@
 # Update any earlier Xiaomi AX3200 / Redmi AX6S release (r6+) to the latest release,
 # keeping settings and user-installed packages.
 #
+# The environment variable AX3200_UPDATE_RAW replaces https://raw.githubusercontent.com in the
+# download URLs (a hook for tests, not for users).
+#
 # Wrapped in a single function called on the last line so a truncated curl | sh
 # download runs nothing.
 
 ax3200_update() {
-	local DEFAULT_REPO="Dreyk007/openwrt-ax3200"
+	# Releases before r10 do not record their repository in /etc/ax3200_release: they all come
+	# from this one. Every later image names its own, so a fork's routers follow the fork.
+	local PRE_R10_REPO="Dreyk007/openwrt-ax3200"
 	local BOARD="xiaomi,redmi-router-ax6s"
 	local COUNTDOWN=15
 	_ax_fwupdate_dir="/tmp/fwupdate"
@@ -71,6 +76,8 @@ ax3200_update() {
 	_ax_did_download=0
 	_ax_requested_packages=0
 	_ax_created_keep=0
+	_ax_created_buildjson=0
+	_ax_created_builddir=0
 	_ax_flashing=0
 	_ax_cleaned=0
 
@@ -82,8 +89,12 @@ ax3200_update() {
 		if [ "$_ax_created_keep" = 1 ]; then
 			rm -f "$_ax_fwupdate_keep"
 		fi
+		if [ "$_ax_created_buildjson" = 1 ]; then
+			rm -f /usr/share/fwupdate/build.json
+			[ "$_ax_created_builddir" = 1 ] && rmdir /usr/share/fwupdate 2>/dev/null
+		fi
 		if [ "$_ax_requested_packages" = 1 ] && [ -n "$_ax_tmpdir" ] && [ -f "$_ax_tmpdir/fwupdate-packages" ]; then
-			ucode "$_ax_tmpdir/fwupdate-packages" forget >/dev/null 2>&1 || true
+			ucode $ucode_opts "$_ax_tmpdir/fwupdate-packages" forget >/dev/null 2>&1 || true
 		fi
 		if [ "$_ax_did_download" = 1 ]; then
 			rm -f "$_ax_fwupdate_dir/firmware.part" "$_ax_fwupdate_dir/firmware.bin" "$_ax_fwupdate_dir/download.json"
@@ -120,13 +131,17 @@ ax3200_update() {
 	trap cleanup EXIT
 	trap on_signal INT TERM HUP
 
-	local repo="$DEFAULT_REPO" raw_repo=""
-	if [ -f /etc/ax3200_release ]; then
+	local repo="$PRE_R10_REPO" raw_repo=""
+	if [ -f /etc/ax3200_release ] && grep -q '^REPO=' /etc/ax3200_release; then
 		raw_repo=$(sed -n "s/^REPO='\([^']*\)'.*/\1/p" /etc/ax3200_release | head -n 1)
 		if printf '%s' "$raw_repo" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
 			repo="$raw_repo"
+		elif [ -z "$(uci -q get fwupdate.settings.url)" ]; then
+			msg "This firmware does not name the GitHub repository of its releases (a local build): there is nothing to update from." \
+				"В прошивке не указан репозиторий GitHub с её релизами (локальная сборка): обновляться неоткуда." >&2
+			cleanup
+			return 1
 		fi
-	fi
 
 	local custom_url release_json_url
 	custom_url=$(uci -q get fwupdate.settings.url || true)
@@ -158,7 +173,8 @@ ax3200_update() {
 		return 1
 	fi
 
-	local raw_base="https://raw.githubusercontent.com/$repo/$tag/package/ax3200/luci-app-fwupdate/root/usr/libexec"
+	local raw_scheme="${AX3200_UPDATE_RAW:-https://raw.githubusercontent.com}"
+	local raw_base="$raw_scheme/$repo/$tag/package/ax3200/luci-app-fwupdate/root/usr/libexec"
 	local script_name
 	for script_name in fwupdate fwupdate-packages; do
 		code=$(curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 30 -w '%{http_code}' -o "$tmpdir/$script_name" -- "$raw_base/$script_name" 2>/dev/null)
@@ -177,6 +193,55 @@ ax3200_update() {
 			return 1
 		fi
 	done
+
+	# The scripts of a release may import ucode modules by name ('fwupdate.<name>', found in
+	# this image as /usr/share/ucode/fwupdate/<name>.uc); take the modules of the same tag and
+	# the modules they import in turn, from <root>/usr/share/ucode/fwupdate/. A release whose
+	# scripts import nothing (r16) runs as before.
+	local raw_modules="${raw_base%/usr/libexec}/usr/share/ucode/fwupdate"
+	local moddir="$tmpdir/ucode/fwupdate"
+	ucode_opts=""
+	local pending="$tmpdir/fwupdate $tmpdir/fwupdate-packages"
+	local have=" "
+	while :; do
+		local next="" f name
+		for f in $pending; do
+			for name in $(grep -o "from ['\"]fwupdate\.[A-Za-z0-9_]*['\"]" "$f" 2>/dev/null | sed "s/.*fwupdate\.//; s/['\"].*//"); do
+				case "$have" in *" $name "*) continue ;; esac
+				have="$have$name "
+				mkdir -p "$moddir"
+				code=$(curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 30 -w '%{http_code}' -o "$moddir/$name.uc" -- "$raw_modules/$name.uc" 2>/dev/null)
+				rc=$?
+				if [ "$rc" -ne 0 ]; then
+					if [ "$rc" -eq 22 ]; then
+						if [ "$opt_lang" = "ru" ]; then
+							printf 'Не удалось загрузить %s: GitHub вернул ошибку (HTTP %s).\n' "fwupdate.$name" "$code" >&2
+						else
+							printf 'Failed to download %s: GitHub returned an error (HTTP %s).\n' "fwupdate.$name" "$code" >&2
+						fi
+					else
+						msg "Check failed: no connection to GitHub." "Проверка не удалась: нет связи с GitHub." >&2
+					fi
+					cleanup
+					return 1
+				fi
+				next="$next $moddir/$name.uc"
+			done
+		done
+		[ -n "$next" ] || break
+		pending="$next"
+	done
+	if [ -f "$moddir/common.uc" ]; then
+		ucode_opts="-L $tmpdir/ucode"
+		# The module layout reads the build values from /usr/share/fwupdate/build.json; images
+		# before the first modular release do not have it, so write what they ran with.
+		if [ ! -f /usr/share/fwupdate/build.json ]; then
+			[ -d /usr/share/fwupdate ] || _ax_created_builddir=1
+			mkdir -p /usr/share/fwupdate
+			printf '{"name":"AX3200 / AX6S","repo":"%s","id":"ax3200","protected":["luci-app-tuning"],"features":{"packages":true}}\n' "$repo" > /usr/share/fwupdate/build.json
+			_ax_created_buildjson=1
+		fi
+	fi
 
 	mkdir -p "$tmpdir/bin"
 	cat <<'EOF' > "$tmpdir/bin/uclient-fetch"
@@ -437,7 +502,7 @@ EOF
 		fi
 	fi
 
-	PATH="$tmpdir/bin:$PATH" ucode "$tmpdir/fwupdate" check >/dev/null 2>&1 || true
+	PATH="$tmpdir/bin:$PATH" ucode $ucode_opts "$tmpdir/fwupdate" check >/dev/null 2>&1 || true
 
 	ucode "$tmpdir/render.uc" status "$opt_lang"
 	rc=$?
@@ -451,7 +516,7 @@ EOF
 
 	tag=$(jsonfilter -i "$_ax_fwupdate_dir/status.json" -e '@.latest.tag' 2>/dev/null || true)
 
-	if ! ucode "$tmpdir/fwupdate-packages" list > "$tmpdir/packages.json"; then
+	if ! ucode $ucode_opts "$tmpdir/fwupdate-packages" list > "$tmpdir/packages.json"; then
 		msg "Error: could not read the list of packages." "Ошибка: не удалось получить список пакетов." >&2
 		cleanup
 		return 1
@@ -478,7 +543,7 @@ EOF
 
 	_ax_did_download=1
 	rm -f "$_ax_fwupdate_dir/download.json"
-	PATH="$tmpdir/bin:$PATH" ucode "$tmpdir/fwupdate" download >/dev/null 2>&1 || true
+	PATH="$tmpdir/bin:$PATH" ucode $ucode_opts "$tmpdir/fwupdate" download >/dev/null 2>&1 || true
 
 	if ! ucode "$tmpdir/render.uc" download "$opt_lang"; then
 		cleanup
@@ -511,7 +576,7 @@ EOF
 
 	msg "Saving the list of packages..." "Сохранение списка пакетов..."
 	_ax_requested_packages=1
-	if ! ucode "$tmpdir/fwupdate-packages" request "$tag"; then
+	if ! ucode $ucode_opts "$tmpdir/fwupdate-packages" request "$tag"; then
 		msg "The list of packages could not be saved." "Не удалось сохранить список пакетов." >&2
 		cleanup
 		return 1

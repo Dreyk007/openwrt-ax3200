@@ -1,10 +1,12 @@
 'use strict';
 'require baseclass';
-'require rpc';
 'require ui';
 'require dom';
+'require fwupdate.common as common';
 
-const callStatus = rpc.declare({ object: 'luci.fwupdate', method: 'status' });
+/* The notice on the Overview page about a new release of this build, and about a running or
+ * just finished restore of the user's packages. Everything it shares with the update page is
+ * in fwupdate/common.js. */
 
 /* the status when the Overview page should tell about a new release, otherwise null */
 function pending(d) {
@@ -14,31 +16,15 @@ function pending(d) {
 	return st;
 }
 
-/* a restore that has just ended and restarts the router in a moment */
-function rebootPending(d) {
-	const pk = d && d.packages;
-	return !!(pk && pk.reboot && (pk.state == 'done' || pk.state == 'partial') && d.booted && pk.finished >= d.booted);
-}
-
 /*
  * The restore of the user's packages after an update while it runs, waits or restarts the
  * router, and when it did not install everything; null otherwise.
  */
 function packagesNotice(d) {
 	const pk = d && d.packages;
-	if (!pk || !(pk.state in { pending: 1, running: 1, waiting: 1, failed: 1, partial: 1 } || rebootPending(d)))
+	if (!pk || !(pk.state in { pending: 1, running: 1, waiting: 1, failed: 1, partial: 1 } || common.rebootPending(d)))
 		return null;
-	return Object.assign({ restarting: rebootPending(d) }, pk);
-}
-
-function pad(n) {
-	return (n < 10 ? '0' : '') + n;
-}
-
-/* "15:27", for a time later today */
-function fmtClock(sec) {
-	const d = new Date(sec * 1000);
-	return pad(d.getHours()) + ':' + pad(d.getMinutes());
+	return Object.assign({ restarting: common.rebootPending(d) }, pk);
 }
 
 function packagesContent(pk) {
@@ -50,7 +36,7 @@ function packagesContent(pk) {
 	else if (active && pk.phase == 'connecting')
 		text = _('Checking the connection to the package repositories…');
 	else if (pk.state == 'pending' && pk.next)
-		text = _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(fmtClock(pk.next));
+		text = _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(common.fmtClock(pk.next));
 	else if (pk.state == 'pending')
 		text = _('Your packages are installed in a moment.');
 	else if (pk.state == 'running')
@@ -78,7 +64,7 @@ function packagesContent(pk) {
  * runs its includes before it is shown, so the notice is put back whenever it is missing
  * while the Overview page is open, until the user closes it for what it shows.
  */
-let notice = null, noticeKey = null, closedKey = null, last = null, lastPackages = null;
+let notice = null, noticeKey = null, closedKey = null, last = null, lastPackages = null, lastBuild = '';
 
 function onOverview() {
 	const path = location.pathname.replace(/\/+$/, '');
@@ -122,10 +108,12 @@ function actionStyle() {
 	document.head.appendChild(E('style', { 'id': 'fwupdate-notice-style' }, css));
 }
 
-function content(st, pk) {
+function content(st, pk, name) {
 	return [
 		pk ? E('div', {}, packagesContent(pk)) : '',
-		st ? E('p', {}, E('strong', _('A new release of the AX3200 / AX6S build is available: %s.').format(st.latest.tag))) : '',
+		st ? E('p', {}, E('strong', name
+			? _('A new release of the %s build is available: %s.').format(name, st.latest.tag)
+			: _('A new release of this build is available: %s.').format(st.latest.tag))) : '',
 		(st && st.method == 'manual') ? E('p', _('It has to be installed manually: see the update page.')) : '',
 		st ? changes(st) : '',
 		E('p', {}, E('a', { 'class': 'btn cbi-button cbi-button-action', 'href': L.url('admin/system/fwupdate') }, _('Open the update page')))
@@ -145,11 +133,11 @@ function update() {
 
 	if (notice && document.body.contains(notice)) {
 		if (key != noticeKey)
-			dom.content(notice.firstElementChild, content(st, pk));
+			dom.content(notice.firstElementChild, content(st, pk, lastBuild));
 	}
 	else {
 		actionStyle();
-		notice = ui.addNotification(null, content(st, pk), 'notice');
+		notice = ui.addNotification(null, content(st, pk, lastBuild), 'notice');
 		notice.id = 'fwupdate-notice';
 		const close = notice.lastElementChild.querySelector('button');
 		if (close)
@@ -159,16 +147,17 @@ function update() {
 }
 
 return baseclass.extend({
-	title: _('AX3200 / AX6S build updates'),
+	title: _('Build updates'),
 
 	load: function() {
-		return L.resolveDefault(callStatus(), null);
+		return L.resolveDefault(common.callStatus(), null);
 	},
 
 	/* called on every refresh of the Overview page; the include itself shows no section */
 	render: function(d) {
 		last = pending(d);
 		lastPackages = packagesNotice(d);
+		lastBuild = (d && d.build && d.build.name) || '';
 		update();
 		/* again once the page is shown and the theme has swept the old notifications */
 		window.setTimeout(update, 300);

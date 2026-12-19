@@ -1,0 +1,58 @@
+// Helpers shared by the updater's modules: quoting and running commands, JSON files, the log,
+// and the paths under /tmp/fwupdate and /etc/fwupdate. Reads no file of its own, writes none.
+
+'use strict';
+
+import { readfile, writefile, rename, popen } from 'fs';
+
+// The run's short-lived files: the check's answer, the download's state and image
+export const DIR = '/tmp/fwupdate';
+export const STATUS = DIR + '/status.json';
+export const DOWNLOAD = DIR + '/download.json';
+export const IMAGE = DIR + '/firmware.bin';
+export const PART = DIR + '/firmware.part';
+
+// Kept by sysupgrade (/lib/upgrade/keep.d/luci-app-fwupdate) and part of every settings backup
+export const ETC = '/etc/fwupdate';
+export const LIST = ETC + '/packages.json';
+export const RESTORE = ETC + '/restore.json';
+export const KEYS = ETC + '/keys';
+export const REPOS = ETC + '/repos';
+export const SNAPSHOT = ETC + '/config-before';
+export const WORLD_BEFORE = ETC + '/world.before';
+
+export function q(s) {
+	return "'" + replace(s, "'", "'\\''") + "'";
+};
+
+export function log(msg) {
+	system([ 'logger', '-t', 'fwupdate', msg ]);
+};
+
+// [ exit code, output ]
+export function run(cmd) {
+	const p = popen(cmd + ' 2>&1');
+	if (!p)
+		return [ 127, '' ];
+	const out = p.read('all') || '';
+	return [ p.close(), out ];
+};
+
+export function parse_json(s) {
+	try {
+		return json(s);
+	}
+	catch (e) {
+		return null;
+	}
+};
+
+export function read_json(file) {
+	const s = readfile(file);
+	return (s == null) ? null : parse_json(s);
+};
+
+export function write_json(file, data) {
+	writefile(file + '.tmp', sprintf('%J', data));
+	rename(file + '.tmp', file);
+};

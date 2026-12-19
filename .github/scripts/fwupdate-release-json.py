@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write release.json, the release information that the firmware update check on the
-router (luci-app-fwupdate) downloads from the latest GitHub release.
+router (luci-app-fwupdate) downloads from the latest GitHub release. Any OpenWrt build that
+publishes its releases on GitHub uses the same generator with its own id (--id), e.g. ax3200.
 
 The list of releases is carried over from the release.json of the previous release, with
 the new release in front, so that a router several releases behind sees the changes and
@@ -17,7 +18,7 @@ import sys
 from datetime import datetime, timezone
 
 KEEP_RELEASES = 20
-TAG_RE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)-ax3200-r(\d+)$')
+TAG_ID_RE = r'[A-Za-z0-9_]+'
 
 
 def git_changes(prev_tag):
@@ -41,6 +42,7 @@ def sha256(path):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--tag', required=True)
+    p.add_argument('--id', required=True, help='the build id in the tags, vX.Y.Z-<id>-rN')
     p.add_argument('--commit', required=True)
     p.add_argument('--repo-url', required=True, help='https://github.com/<owner>/<repo>')
     p.add_argument('--image', required=True, help='the sysupgrade image of this release')
@@ -53,9 +55,12 @@ def main():
     p.add_argument('--date', default='', help='ISO 8601, default: now')
     a = p.parse_args()
 
-    m = TAG_RE.match(a.tag)
+    if not re.fullmatch(TAG_ID_RE, a.id):
+        sys.exit(f'unexpected id {a.id!r}')
+    tag_re = re.compile(r'^v(\d+)\.(\d+)\.(\d+)-' + re.escape(a.id) + r'-r(\d+)$')
+    m = tag_re.match(a.tag)
     if not m:
-        sys.exit(f'unexpected tag {a.tag!r}')
+        sys.exit(f'unexpected tag {a.tag!r} for id {a.id!r}')
     if a.upgrade != 'auto' and not (a.note_en.strip() and a.note_ru.strip()):
         sys.exit(f'upgrade={a.upgrade} needs an English and a Russian note')
 

@@ -1,0 +1,116 @@
+# luci-app-fwupdate — firmware updates for an OpenWrt build
+
+Checks the GitHub releases of a firmware build, shows a notice on the LuCI Overview page and
+installs a new release from the update page (*System → Build updates*), with the settings kept
+and, if wanted, the user's packages installed again after the update.
+
+The package names no device of its own: an OpenWrt build that publishes its releases on
+GitHub passes its values in and can switch *Keep my packages* off.
+
+## What a build provides
+
+Four options, shown under this package in `menuconfig`:
+
+| Option | Meaning | Example |
+|---|---|---|
+| `CONFIG_FWUPDATE_NAME` | how the build is called in the page title and the notice; empty: no name | `AX3200 / AX6S` |
+| `CONFIG_FWUPDATE_ID` | the id in the release tag `vX.Y.Z-<id>-rN` and in the release file; letters, digits and `_` — **required** | `ax3200` |
+| `CONFIG_FWUPDATE_PROTECTED` | space-separated packages of the build that *Keep my packages* never removes | `luci-app-tuning` |
+| `CONFIG_FWUPDATE_PACKAGES` | *Keep my packages* (default on) | `y` |
+
+The build stops with a message while `ID` is empty. The package writes the values to
+`/usr/share/fwupdate/build.json` at build time:
+
+```json
+{"name":"AX3200 / AX6S","id":"ax3200","protected":["luci-app-tuning"],"features":{"packages":true}}
+```
+
+The updater reads them only from there. From the id follow the release file `/etc/<id>_release`
+(written by the build, see below) and the release tags `vX.Y.Z-<id>-rN`.
+
+The build also writes `/etc/<id>_release`, three shell assignments:
+
+```
+RELEASE='v25.12.6-ax3200-r99'
+REPO='Dreyk007/openwrt-ax3200'
+COMMIT='153520f894…'
+```
+
+`RELEASE` names the installed release (`''` for a local build: the router then reports "local
+build" and does not install anything by itself), `REPO` is the GitHub repository whose releases
+the router checks, `COMMIT` is shown to nobody but recorded in the check. The repository comes
+only from here, so a fork's images follow the fork; the build takes it from its CI (the
+workflow's repository) or from a GitHub `origin` remote. An image whose `REPO` is empty (a local
+build from a tree without one) has nothing to check: the check fails with `norepo` and the page
+says so. `build.json` carries a `repo` only when `ax3200-update.sh` prepares an image older than
+the modular updater, whose release file may name none.
+
+`release.json` comes from `.github/scripts/fwupdate-release-json.py` (carried in this repository; another build can copy it): it
+publishes, under the GitHub release of a tag, the sysupgrade image with its size and SHA256,
+the list of releases with their changes, and per release how it may be installed (`auto`,
+`reset`, `manual`). The updater reads `release.json` of the latest release; the hidden uci
+option `fwupdate.settings.url` points it at a test server instead.
+
+## Commands
+
+```
+fwupdate check            # read release.json, write /tmp/fwupdate/status.json
+fwupdate download         # read release.json again, download and verify the image
+fwupdate-packages list    # packages added to or removed from the image (JSON)
+fwupdate-packages save    # write that list to /etc/fwupdate/packages.json
+fwupdate-packages request <tag>   # save the list, ask for it after the update to <tag>
+fwupdate-packages forget          # drop such a request
+fwupdate-packages boot    # first boot after a flash: a request for this release becomes pending
+fwupdate-packages pending # exit 0 while a restore waits to run
+fwupdate-packages restore # install the saved packages, retry without a connection
+fwupdate-packages retry | cancel | dismiss | status
+```
+
+Exit codes: `0` done, `2` no connection (worth trying again soon), `1` any other error.
+`fwupdate-packages pending` exits `0`/`1`. A check never writes to the flash; everything else
+lives in `/tmp` or `/etc/fwupdate`.
+
+## Files
+
+Under `/tmp/fwupdate` (recreated per boot):
+
+| File | Fields |
+|---|---|
+| `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes) |
+| `download.json` | `state` (`downloading`/`ready`/`error`), `tag`, `size`, `done`, `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
+| `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
+
+`/etc/fwupdate` is kept by sysupgrade (`/lib/upgrade/keep.d/luci-app-fwupdate`) and in every
+settings backup:
+
+| File | Fields |
+|---|---|
+| `packages.json` | `added[]` (name, entry, conflict, tag, version, source), `removed[]`, `disabled[]`, `keys[]`, `repos[]`, `saved`, `release` |
+| `restore.json` | `state` (`requested`/`pending`/`waiting`/`running`/`done`/`partial`/`failed`/`cancelled`), `target`, `attempts`, `tried`, `next`, `error`, `result`, `finished`, `reboot` |
+| `keys/`, `repos/` | the apk keys and repository files of the saved packages (restored after the update) |
+| `config-before/`, `world.before` | the settings files and the apk world before a running restore |
+
+## ubus methods (`luci.fwupdate`)
+
+`status` — the settings, the installed release, the check's `status.json`, the
+`download.json`, the restore state, and `build` (`name`, `features`) from `build.json`;
+`check {max_age}` — start a check in the background; `download`; `discard`; `upgrade {keep,
+packages}` — keep the settings (unless the release or the image forbids it) and, with the
+feature, the packages, then flash; `skip {tag}`; `asu_off`; `packages` (the list);
+`packages_save`, `packages_retry`, `packages_cancel`, `packages_dismiss`. Without the *Keep my
+packages* feature the `packages*` methods answer `{"error":"disabled"}` and `upgrade` ignores
+`packages: true`.
+
+## Taking the package into another build
+
+Copy `package/ax3200/luci-app-fwupdate/` (the directory name is up to you, but the files under
+`/usr/libexec/` and the rpcd object are named) into another build's `package/` tree, set the
+four options, and have the build write `/etc/<id>_release` (with `REPO`) and publish `release.json` with
+`fwupdate-release-json.py --id <id>`. With `CONFIG_FWUPDATE_PACKAGES` off the package leaves
+out `fwupdate-packages`, the `packages.uc` module, the `packages.js` page part, the uci-defaults
+script and the keep.d entry, and everything else works without them.
+
+The ucode modules live in `/usr/share/ucode/fwupdate/`; `fwupdate`, `fwupdate-packages` and the
+rpcd plugin are short entry points over them. `ucode -L <directory>` searches another directory
+for the modules first (the update script of a build uses this to run the modules of a new
+release on an older image).

@@ -39,7 +39,7 @@ documents do not cover.
   length or a header line longer than its buffer (the uclient patches of this build). A status
   line it cannot parse ends the connection early, so that exits 4 too.
 - Update check: the hidden option `fwupdate.settings.url` points a router at a test server that
-  serves a fake `release.json` (written by `.github/scripts/ax3200-release-json.py`) and an
+  serves a fake `release.json` (written by `.github/scripts/fwupdate-release-json.py`) and an
   image. Remove it afterwards; sysupgrade keeps it.
 - "Keep my packages" without reflashing: after `fwupdate-packages save`, put the router back to
   the packages of its image by writing `/rom/etc/apk/world` to `/etc/apk/world` and running
