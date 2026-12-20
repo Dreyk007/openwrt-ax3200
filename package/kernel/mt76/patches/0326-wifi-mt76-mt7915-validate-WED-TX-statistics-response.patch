@@ -20,10 +20,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index eb3d6c97..eb0c51bf 100644
+index e8f9e6b7..cd2d885b 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -4180,7 +4180,7 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
+@@ -4203,7 +4203,7 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
  	} __packed *res;
  	struct mt76_wcid *wcid;
  	struct sk_buff *skb;
@@ -32,7 +32,7 @@ index eb3d6c97..eb0c51bf 100644
  	u16 ret_wcid;
  
  	if (is_mt7915(&dev->mt76)) {
-@@ -4197,8 +4197,13 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
+@@ -4220,8 +4220,13 @@ int mt7915_mcu_wed_wa_tx_stats(struct mt7915_dev *dev, u16 wlan_idx)
  	if (ret)
  		return ret;
  
@@ -48,6 +48,3 @@ index eb3d6c97..eb0c51bf 100644
  
  	res = (struct mt7915_mcu_wa_tx_stat *)skb->data;
  
--- 
-2.53.0
-

@@ -19,10 +19,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index bf1d5298..9f826a03 100644
+index f38f6f14..0f64cdd8 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -1628,7 +1628,7 @@ mt7915_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7915_dev *dev,
+@@ -1651,7 +1651,7 @@ mt7915_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7915_dev *dev,
  			cap |= STA_CAP_VHT_SGI_160;
  		if (sta->deflink.vht_cap.cap & IEEE80211_VHT_CAP_TXSTBC)
  			cap |= STA_CAP_VHT_TX_STBC;
@@ -44,6 +44,3 @@ index 49c85c72..0d32f20f 100644
  			cap |= STA_CAP_VHT_RX_STBC;
  		if ((vif->type != NL80211_IFTYPE_AP || link_conf->vht_ldpc) &&
  		    (link_sta->vht_cap.cap & IEEE80211_VHT_CAP_RXLDPC))
--- 
-2.53.0
-

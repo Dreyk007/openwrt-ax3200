@@ -19,10 +19,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 4 insertions(+)
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index e51484f8..efb79609 100644
+index 62c0a824..05c20ac9 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -2243,6 +2243,10 @@ int mt7915_mcu_muru_debug_get(struct mt7915_phy *phy)
+@@ -2266,6 +2266,10 @@ int mt7915_mcu_muru_debug_get(struct mt7915_phy *phy)
  					&req, sizeof(req), true, &skb);
  	if (ret)
  		return ret;
@@ -33,6 +33,3 @@ index e51484f8..efb79609 100644
  
  	mu_stats = (struct mt7915_mcu_muru_stats *)(skb->data);
  
--- 
-2.53.0
-

@@ -24,7 +24,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 13 deletions(-)
 
 diff --git a/mt7915/main.c b/mt7915/main.c
-index 80cd6e5e..28fd2ddd 100644
+index 750ce338..427601f6 100644
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
 @@ -737,18 +737,6 @@ mt7915_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
@@ -46,7 +46,7 @@ index 80cd6e5e..28fd2ddd 100644
  int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  		       struct ieee80211_sta *sta)
  {
-@@ -1847,7 +1835,6 @@ const struct ieee80211_ops mt7915_ops = {
+@@ -1935,7 +1923,6 @@ const struct ieee80211_ops mt7915_ops = {
  	.release_buffered_frames = mt76_release_buffered_frames,
  	.get_txpower = mt76_get_txpower,
  	.set_sar_specs = mt7915_set_sar_specs,
@@ -54,6 +54,3 @@ index 80cd6e5e..28fd2ddd 100644
  	.get_stats = mt7915_get_stats,
  	.get_et_sset_count = mt7915_get_et_sset_count,
  	.get_et_stats = mt7915_get_et_stats,
--- 
-2.53.0
-

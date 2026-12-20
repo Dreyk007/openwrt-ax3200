@@ -24,10 +24,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 12 insertions(+)
 
 diff --git a/mac80211.c b/mac80211.c
-index a4b21011..8f9d1234 100644
+index 8e54a586..e4c40bc6 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1615,10 +1615,18 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+@@ -1614,9 +1614,17 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  
  	spin_lock(&dev->rx_lock);
  	while ((skb = __skb_dequeue(frames)) != NULL) {
@@ -45,7 +45,6 @@ index a4b21011..8f9d1234 100644
  		skb_shinfo(skb)->frag_list = NULL;
  		mt76_rx_convert(dev, skb, &hw, &sta);
  		if (nskb)
- 			IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 @@ -1629,6 +1637,10 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  			nskb = nskb->next;
  			skb->next = NULL;
@@ -57,5 +56,3 @@ index a4b21011..8f9d1234 100644
  			mt76_rx_convert(dev, skb, &hw, &sta);
  			if (nskb)
  				IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
--- 
-2.53.0

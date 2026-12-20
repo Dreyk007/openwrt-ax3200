@@ -52,10 +52,10 @@ index a7d4602b..b1246945 100644
  
  void mt7915_mac_sta_rc_work(struct work_struct *work)
 diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
-index 169d14c1..4123933d 100644
+index 592c8b9a..0b8135c9 100644
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
-@@ -295,6 +295,7 @@ struct mt7915_dev {
+@@ -300,6 +300,7 @@ struct mt7915_dev {
  	spinlock_t reg_lock;
  
  	u32 hw_pattern;
@@ -75,6 +75,3 @@ index 307bf6a7..dc7bb9a1 100644
  #define MT_SWDEF_PLE_AMSDU_STATS	MT_SWDEF(0x04C)
  #define MT_SWDEF_PSE_STATS		MT_SWDEF(0x050)
  #define MT_SWDEF_PSE1_STATS		MT_SWDEF(0x054)
--- 
-2.53.0
-

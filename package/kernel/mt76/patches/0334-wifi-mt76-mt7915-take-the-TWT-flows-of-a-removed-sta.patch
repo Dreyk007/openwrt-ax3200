@@ -21,10 +21,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 10 insertions(+)
 
 diff --git a/mt7915/main.c b/mt7915/main.c
-index 28fd2ddd..d06a6929 100644
+index 427601f6..0da31da0 100644
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
-@@ -878,10 +878,20 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -963,10 +963,20 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  {
  	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
  	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
@@ -42,9 +42,6 @@ index 28fd2ddd..d06a6929 100644
 +	}
 +	msta->twt.flowid_mask = 0;
 +
- 	spin_lock_bh(&mdev->sta_poll_lock);
- 	if (!list_empty(&msta->wcid.poll_list))
- 		list_del_init(&msta->wcid.poll_list);
--- 
-2.53.0
-
+ 	if (msta->conn_state == CONN_STATE_CONNECT)
+ 		mt7915_rx_restore_other_sta(dev, msta);
+ 

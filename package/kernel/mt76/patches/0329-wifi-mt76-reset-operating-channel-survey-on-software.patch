@@ -40,10 +40,10 @@ Side effects on survey consumers in this image:
  1 file changed, 13 insertions(+)
 
 diff --git a/mac80211.c b/mac80211.c
-index 7d27f952..7755e71b 100644
+index 05f994e5..292a2b32 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1963,6 +1963,19 @@ void mt76_sw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1964,6 +1964,19 @@ void mt76_sw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		  const u8 *mac)
  {
  	struct mt76_phy *phy = hw->priv;

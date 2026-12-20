@@ -19,10 +19,10 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 4 insertions(+)
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index a17ab0ed..ca5ce8de 100644
+index e56fca24..e7521e5b 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -3236,6 +3236,10 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
+@@ -3259,6 +3259,10 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
  					req, len * sizeof(req[0]), true, &skb);
  	if (ret)
  		return ret;
@@ -33,6 +33,3 @@ index a17ab0ed..ca5ce8de 100644
  
  	res = (struct mt7915_mcu_mib *)(skb->data + offs_cc);
  
--- 
-2.53.0
-
