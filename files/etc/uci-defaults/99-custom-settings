@@ -7,8 +7,9 @@
 # configuration: a marker is stored in /etc/config/ax3200, which sysupgrade
 # keeps together with the rest of /etc/config. This way user changes, e.g.
 # disabling flow offloading in favour of SQM, survive firmware upgrades.
-# Only the collectd include cleanup, the release name and the mode of root's authorized_keys below
-# run on every flash; the bridger and packet steering defaults have their own markers.
+# Only the collectd include cleanup, the release name and the modes of /etc/dropbear and root's
+# authorized_keys below run on every flash; the bridger and packet steering defaults have their own
+# markers.
 #
 # Wi-Fi radio defaults are set by /etc/uci-defaults/77_wireless. The list of LuCI themes is
 # brought in line with the installed ones on every boot by /etc/init.d/luci-themes.
@@ -38,10 +39,11 @@ fi
 
 # On every flash: dropbear refuses root's key login when /etc/dropbear/authorized_keys can be
 # written by the group or others (OpenWrt 25.12 after 25.12.6, as up to dropbear 2024.86); the
-# builds up to R16 accepted such a file. Take these write permissions away, so that a key login
-# that worked before the update keeps working.
+# builds up to R16 accepted such a file. It has always refused a group- or world-writable
+# /etc/dropbear, which a settings archive put together on a PC can bring along. Take these write
+# permissions away from both, so that a key login keeps working after the update.
 if [ -f /etc/dropbear/authorized_keys ]; then
-	chmod go-w /etc/dropbear/authorized_keys
+	chmod go-w /etc/dropbear /etc/dropbear/authorized_keys
 fi
 
 # bridger is installed but off by default, once per configuration (it came after the other defaults,
