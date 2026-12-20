@@ -168,9 +168,11 @@ if [ "$(uci -q get ax3200.defaults.doh_providers)" != '1' ]; then
 		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
 		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://dns10.quad9.net/dns-query"
 		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=9.9.9.9,149.112.112.112,2620:fe::fe,2620:fe::9"
+		uci set "https-dns-proxy.$doh_cfg.listen_port=5055"
 		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
 		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://unfiltered.adguard-dns.com/dns-query"
 		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=94.140.14.140,94.140.14.141,2a10:50c0::1:ff,2a10:50c0::2:ff"
+		uci set "https-dns-proxy.$doh_cfg.listen_port=5056"
 		uci -q commit https-dns-proxy
 	fi
 	touch /etc/config/ax3200

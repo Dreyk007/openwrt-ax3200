@@ -669,7 +669,8 @@ bootstrap lists of the package before 2026.05.06-1 (OpenWrt 25.12 up to 25.12.5)
 are kept. Tested in the VM (fresh defaults become four instances, a second run changes nothing,
 a changed instance is kept with the marker set, dnsmasq gets `127.0.0.1#5053` to `#5056`) and,
 for the IPv4-only lists, on the router against copies of such configurations. Do not add the
-ISP's DNS.
+ISP's DNS. The two backups get explicit ports 5055 and 5056: a port by position would move when an
+instance before them is deleted, and the backup that got another instance's port would not start.
 
 ### Faster failover
 
