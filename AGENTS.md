@@ -72,7 +72,7 @@ documents do not cover.
   in `bench.sh` and the comment of each check. Results and the serial console go to
   `tmp/qemu-bench/`. A full `--prev-image` run takes about 20 minutes with `--jobs 2`.
 - The group `update` needs a twin built with a release tag
-  (`AX3200_RELEASE=v25.12.6-ax3200-r99 ./build.sh --ccache --qemu`), else it skips. `--prev-image`
+  (`AX3200_RELEASE=v25.12.7-ax3200-r99 ./build.sh --ccache --qemu`), else it skips. `--prev-image`
   takes the twin of the oldest supported release (`DG_TAG` in `bench.sh`); build it from its tag
   with the twin commit cherry-picked: `git checkout v25.12.6-ax3200-r16 && git cherry-pick
   7d94802a35 && AX3200_RELEASE=v25.12.6-ax3200-r16 ./build.sh --ccache --qemu`.

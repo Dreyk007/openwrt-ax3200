@@ -27,7 +27,7 @@ cd "$REPO"
 W_ROOT="$REPO/tmp/qemu-bench"
 W="${BENCH_WORKDIR:-$W_ROOT}"
 VERSION="$(sed -n 's/^VERSION_NUMBER:=.*,[[:space:]]*\([0-9][0-9.]*\))$/\1/p' include/version.mk)"
-VERSION="${VERSION:-25.12.6}"
+VERSION="${VERSION:-25.12.7}"
 OFFICIAL_URL="https://downloads.openwrt.org/releases/$VERSION/targets/armsr/armv8"
 IMAGE_NAME="openwrt-$VERSION-armsr-armv8-generic-squashfs-combined-efi.img.gz"
 SOURCE=local
@@ -1751,8 +1751,8 @@ test_doh_group() {
 # Before the flash the group checks the updater's error answers: an untrusted certificate, an
 # https -> http redirect, an HTTP 404, a port with nothing on it and an image that stalls.
 # The group needs the doh group's CA and servers for the leak capture of the flash: run it after.
-FWU_TAG="v25.12.6-ax3200-r99"
-FWU_PREV="v25.12.6-ax3200-r98"
+FWU_TAG="v25.12.7-ax3200-r99"
+FWU_PREV="v25.12.7-ax3200-r98"
 # the release of the twin that --prev-image brings, and the one the group downgrade returns to
 DG_TAG="v25.12.6-ax3200-r16"
 # set by the update group when it ends with the router on FWU_TAG and the packages restored:
@@ -2202,7 +2202,7 @@ t_fwu_changed() {
     local rc=0
     fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
     r '/usr/libexec/fwupdate check' || return 1
-    fwu_release "v25.12.6-ax3200-r100" "$FWU_SRV/release-r100.json" || return 1
+    fwu_release "v25.12.7-ax3200-r100" "$FWU_SRV/release-r100.json" || return 1
     cp "$FWU_SRV/release-r100.json" "$FWU_SRV/release.json" || return 1
     r '/usr/libexec/fwupdate download' || rc=$?
     fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
@@ -2349,7 +2349,7 @@ t_fwu_flash() {
 }
 
 t_fwu_after() {
-    r 'grep -q "^RELEASE=.v25.12.6-ax3200-r99.$" /etc/ax3200_release' ||
+    r 'grep -q "^RELEASE=.v25.12.7-ax3200-r99.$" /etc/ax3200_release' ||
         { echo "/etc/ax3200_release does not say $FWU_TAG: $(r cat /etc/ax3200_release)"; return 1; }
     [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] ||
         { echo "the first-boot scripts did not finish: $(r 'ls /etc/uci-defaults')"; return 1; }
@@ -2504,9 +2504,9 @@ EOS
 # r99 through the active package with Keep my packages. The bench makes a throwaway usign key
 # pair under $W and builds test packages from a copy of the source tree; neither key enters
 # the repository or logs/.
-SELF_R100="v25.12.6-ax3200-r100"
-SELF_R101="v25.12.6-ax3200-r101"
-SELF_R102="v25.12.6-ax3200-r102"
+SELF_R100="v25.12.7-ax3200-r100"
+SELF_R101="v25.12.7-ax3200-r101"
+SELF_R102="v25.12.7-ax3200-r102"
 SELF_DIR="$W/fwu-self"
 SELF_USIGN="$REPO/staging_dir/host/bin/usign"
 
