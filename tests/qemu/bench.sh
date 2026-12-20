@@ -2067,6 +2067,76 @@ t_fwu_download() {
     [ "$sum" = "$expect" ] || { echo "firmware.bin has sha256 $sum, release.json says $expect"; return 1; }
 }
 
+# The progress the page shows while a download runs: what luci.fwupdate status (the rpcd plugin
+# the page polls) answers while a watcher on the router samples it. The download starts afresh:
+# checking (the release is read again), downloading with bytes of firmware.part, downloading with
+# verifying set (the image is checked; the core reports done 0 once firmware.part is renamed),
+# ready at the full size. The page treats the verifying flag as busy and at 100 %, and its percent
+# never goes back.
+t_fwu_progress() {
+    r 'rm -f /tmp/fwupdate/download.json /tmp/fwupdate/firmware.bin /tmp/fwu-watch.log' || return 1
+    r 'cat > /tmp/fwu-watch.uc' <<'EOS' || return 1
+import { writefile } from 'fs';
+const methods = loadfile('/usr/share/rpcd/ucode/fwupdate.uc')()['luci.fwupdate'];
+let last = '', out = '';
+const put = () => writefile('/tmp/fwu-watch.log', out);
+for (let i = 0; i < 1500; i++) {
+    let d = null;
+    try { d = methods.status.call({ args: {} }).download; } catch (e) { }
+    if (d) {
+        const line = sprintf('%s %d %d %d %d', d.state || '?', d.verifying ? 1 : 0, d.checking ? 1 : 0, d.done || 0, d.size || 0);
+        if (line != last) {
+            out += line + '\n';
+            last = line;
+            put();
+        }
+        if (d.state == 'ready' || d.state == 'error')
+            break;
+    }
+    sleep(30);
+}
+EOS
+    r '(ucode /tmp/fwu-watch.uc) </dev/null >/dev/null 2>&1 &' || return 1
+    sleep 1
+    r '/usr/libexec/fwupdate download' || return 1
+    sleep 1
+    r 'cat /tmp/fwu-watch.log' > "$W/fwu-progress.txt" || return 1
+    python3 - "$W/fwu-progress.txt" <<'EOS'
+import sys
+rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
+names = []
+for s, ver, chk, _, _ in rows:
+    names.append(s + ('(check)' if chk == '1' else '(verifying)' if ver == '1' else ''))
+print('states:', ' '.join(names))
+assert rows and rows[-1][0:3] == ['ready', '0', '0'], 'the last sample is not ready'
+assert not any(s == 'verifying' for s, _, _, _, _ in rows), 'state verifying must stay downloading'
+assert any(s == 'downloading' and ver == '1' and chk == '0' for s, ver, chk, _, _ in rows), 'no verifying flag seen'
+prog = [(s, int(ver), int(done), int(size)) for s, ver, chk, done, size in rows if chk == '0']
+assert len(prog) >= 2, 'too few progress samples'
+pct, verified, dl_dones = 0, False, []
+for s, ver, done, size in prog:
+    if s == 'downloading' and ver == 0:
+        assert size > 0 and 0 <= done <= size, 'downloading at %d of %d' % (done, size)
+        dl_dones.append(done)
+        shown = done * 100 // size
+    elif s == 'downloading' and ver == 1:
+        assert size > 0 and done in (0, size), 'verifying at %d of %d' % (done, size)
+        verified = True
+        shown = 100
+    elif s == 'ready':
+        assert ver == 0 and size > 0 and done == size, 'ready at %d of %d' % (done, size)
+        shown = 100
+    else:
+        raise AssertionError('unexpected state %s' % s)
+    shown = max(0, min(100, shown))
+    assert shown >= pct, 'the page percent went back: %d -> %d' % (pct, shown)
+    pct = shown
+assert verified, 'no verifying flag in the progress samples'
+assert pct == 100, 'the page did not reach 100 %'
+assert dl_dones == sorted(dl_dones), 'downloaded bytes went back: %r' % dl_dones
+EOS
+}
+
 fwu_srv_count() { # <fixed substring of the request line>: requests in the release server log
     [ -f "$W/fwu-srv.log" ] || { echo 0; return 0; }
     grep -c "GET .*$1" "$W/fwu-srv.log" || true
@@ -2458,6 +2528,7 @@ test_update_group() {
     fi
     check "fwupdate check: $FWU_TAG is offered with method auto" t_fwu_check
     check "fwupdate download: the image is ready and its SHA256 matches release.json" t_fwu_download
+    check "the download shows checking, downloading, verifying and ready; the bytes never go back" t_fwu_progress
     check "a second download of the same release reuses the verified image" t_fwu_reuse
     check "a wrong SHA256 in release.json fails with checksum and leaves no image" t_fwu_checksum
     check "a release.json that changes between check and download fails with changed" t_fwu_changed

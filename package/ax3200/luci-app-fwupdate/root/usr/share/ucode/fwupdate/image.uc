@@ -118,6 +118,14 @@ export function download() {
 	const sum = match(run('sha256sum ' + q(PART))[1], /^[0-9a-f]{64}/);
 	if (!sum || sum[0] != img.sha256)
 		return fail('checksum');
+	// the image is complete: its checks take a moment, the page shows that step at 100 %.
+	// state stays downloading (verifying flags the step) so the core keeps the update busy
+	dl.state = 'downloading';
+	dl.verifying = true;
+	dl.done = img.size;
+	write_json(DOWNLOAD, dl);
+	delete dl.verifying;
+	dl.state = 'error';
 	rename(PART, IMAGE);
 
 	// the same checks as LuCI's System -> Backup / Flash Firmware

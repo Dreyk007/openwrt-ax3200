@@ -272,7 +272,13 @@ Before a download starts, `download()` reads `release.json` again and writes `do
 verified (same tag and SHA256, same upgrade method, `firmware.bin` still there), it writes the old
 `download.json` back as `ready` and returns without another download; otherwise it removes the old
 image and downloads again, or stops with `changed` when another release is the latest now or the
-upgrade method changed.
+upgrade method changed. While the image is written, `download.json` says `downloading` (`done` is
+the size of `firmware.part`); once it is complete it stays `downloading` with `verifying: true`
+and `done` at the full size while `validate_firmware_image` and `sysupgrade -T` check it, and then
+says `ready`. The core therefore keeps the check busy (`download` and `discard` answer `busy`,
+turning the module off answers `busy`); the page shows the verifying step at 100 % (the core's
+`status()` reports `done` 0 for `downloading` once `firmware.part` is renamed, so the page reads
+`verifying` and never shows less than before).
 
 ## Taking an updater package
 
@@ -473,7 +479,7 @@ Under `/tmp/fwupdate` (recreated per boot):
 |---|---|
 | `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes), `support` (the release's link when it names a valid one) |
 | `release.json` | the validated `release.json` of the last successful check, including `updater` |
-| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `tag`, `size`, `done`, `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
+| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
 | `updater/` | the active verified updater package: `manifest.json`, `manifest.sig`, `ucode/`, `cmd/`, `htdocs/`, `i18n/` |
 | `updater.new/` | the fresh stage while a package is checked; removed on every exit |

@@ -349,6 +349,9 @@ msgstr "Обновление до %s"
 msgid "Updates"
 msgstr "Обновления"
 
+msgid "Verifying the image…"
+msgstr "Проверяем образ…"
+
 msgid "What is kept"
 msgstr "Что сохранится"
 

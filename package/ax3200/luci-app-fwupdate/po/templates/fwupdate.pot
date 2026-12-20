@@ -346,6 +346,9 @@ msgstr ""
 msgid "Updates"
 msgstr ""
 
+msgid "Verifying the image…"
+msgstr ""
+
 msgid "What is kept"
 msgstr ""
 

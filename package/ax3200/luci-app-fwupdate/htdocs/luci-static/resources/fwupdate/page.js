@@ -335,8 +335,14 @@ return baseclass.extend({
 		});
 
 		const dl = d.download;
-		if (dl && dl.state == 'downloading' && dl.tag == latest.tag)
-			items.push(E('p', { 'class': 'spinning' }, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size))));
+		if (dl && dl.tag == latest.tag) {
+			if (dl.checking)
+				items.push(E('p', { 'class': 'spinning' }, _('Checking the release…')));
+			else if (this.verifying(dl))
+				items.push(...this.downloadLine(dl, _('Verifying the image…')));
+			else if (dl.state == 'downloading')
+				items.push(...this.downloadLine(dl, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size))));
+		}
 
 		if (skipped)
 			items.push(E('p', _('You chose to skip this release: the Overview page does not show it.')));
@@ -420,30 +426,82 @@ return baseclass.extend({
 		]);
 	},
 
+	/* the text line and the progress bar of a running download */
+	downloadLine: function(dl, text) {
+		const pct = this.downloadPercent(dl);
+		return [
+			E('p', { 'class': 'spinning' }, text),
+			E('div', { 'class': 'cbi-progressbar', 'title': '%d %%'.format(pct) },
+				E('div', { 'style': 'width:%d%%'.format(pct) }))
+		];
+	},
+
+	/* the image checks after the transfer: the package marks the step with verifying inside
+	 * downloading (state verifying is the older form the built-in code of older images wrote) */
+	verifying: function(dl) {
+		return !!(dl && (dl.verifying || dl.state == 'verifying'));
+	},
+
+	/* the percent of the download: 100 while the image is verified, never less than shown
+	 * before in the same download (a new download starts at 0) */
+	downloadPercent: function(dl) {
+		const size = dl.size || 0;
+		const key = [ dl.tag || '', dl.started || 0, size ].join(':');
+		if (!this.dlPct || this.dlPct.key != key)
+			this.dlPct = { key: key, pct: 0 };
+		let pct = this.verifying(dl) ? 100
+			: (size > 0 ? Math.floor((dl.done || 0) * 100 / size) : 0);
+		pct = Math.max(0, Math.min(100, pct));
+		if (pct > this.dlPct.pct)
+			this.dlPct.pct = pct;
+		return this.dlPct.pct;
+	},
+
 	showDownload: function() {
 		const progress = E('p', { 'class': 'spinning' }, _('Checking the release…'));
-		ui.showModal(_('Downloading the update'), [ progress ]);
+		const bar = E('div', { 'class': 'cbi-progressbar', 'style': 'display:none' }, E('div', {}));
+		ui.showModal(_('Downloading the update'), [ progress, bar ]);
+
+		/* the nodes are updated in place: a bar rebuilt each tick would not move smoothly */
+		const show = L.bind(function(text, pct) {
+			dom.content(progress, text);
+			if (pct == null) {
+				bar.style.display = 'none';
+				return;
+			}
+			bar.style.display = '';
+			bar.setAttribute('title', '%d %%'.format(pct));
+			bar.firstElementChild.style.width = pct + '%';
+		}, this);
 
 		const tick = L.bind(function() {
 			return common.callStatus().then(L.bind(function(data) {
 				const dl = data.download;
 				this.data = data;
 				if (dl && dl.checking) {
-					dom.content(progress, _('Checking the release…'));
+					show(_('Checking the release…'), null);
+					window.setTimeout(tick, 1000);
+				}
+				else if (dl && this.verifying(dl)) {
+					show(_('Verifying the image…'), this.downloadPercent(dl));
 					window.setTimeout(tick, 1000);
 				}
 				else if (dl && dl.state == 'downloading') {
-					dom.content(progress, _('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size)));
+					show(_('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size)), this.downloadPercent(dl));
 					window.setTimeout(tick, 1000);
 				}
 				else if (dl && dl.state == 'ready') {
 					this.showConfirm(data);
 				}
 				else {
-					this.showError(dl ? common.downloadError(dl) : _('Unknown error'));
+					/* no download.json: the release changed and the new check removed it */
+					this.showError(common.downloadError(dl || { error: 'changed' }));
 				}
 				this.refresh();
-			}, this));
+			}, this)).catch(function() {
+				/* a status request that failed while the router is busy: ask again */
+				window.setTimeout(tick, 2000);
+			});
 		}, this);
 
 		window.setTimeout(tick, 1000);
