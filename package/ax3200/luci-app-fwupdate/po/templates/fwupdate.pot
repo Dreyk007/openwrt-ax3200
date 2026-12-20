@@ -259,6 +259,15 @@ msgstr ""
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr ""
 
+msgid "The router did not answer again. Check it and reload this page."
+msgstr ""
+
+msgid "The router did not restart. It is still running; check it and reload this page."
+msgstr ""
+
+msgid "The router did not start installing the update. It is still running the same firmware; you can try again."
+msgstr ""
+
 msgid "The router does not accept this firmware file."
 msgstr ""
 
@@ -266,6 +275,9 @@ msgid "The router is installing the update. Do not unplug it."
 msgstr ""
 
 msgid "The router restarted after installing the packages."
+msgstr ""
+
+msgid "The router restarts. The page opens again when it is back."
 msgstr ""
 
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."

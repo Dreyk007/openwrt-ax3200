@@ -85,6 +85,7 @@ return baseclass.extend({
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-release' }),
 				mapNode
 			]);
+			this.restoreModal = common.createRestoreModal(L.bind(this.pollStatus, this));
 			this.refresh();
 			poll.add(L.bind(this.pollStatus, this), 5);
 			return this.root;
@@ -96,14 +97,9 @@ return baseclass.extend({
 	},
 
 	refresh: function() {
-		/* like after flashing: wait for the router and load the page again */
-		if (common.rebootPending(this.data) && !this.rebootShown) {
-			this.rebootShown = true;
-			ui.showModal(_('Restarting the router'), [
-				E('p', { 'class': 'spinning' }, E('strong', _('Your packages are installed. The router restarts now.')))
-			]);
-			ui.awaitReconnect(window.location.host);
-		}
+		/* blocks while the packages come back, and waits for the restart after them */
+		if (this.restoreModal)
+			this.restoreModal.update(this.data);
 		this.renderSupport();
 		this.renderAsu();
 		this.renderInstalled();
@@ -239,7 +235,7 @@ return baseclass.extend({
 				return;
 			this.data = data;
 			this.refresh();
-		}, this));
+		}, this)).catch(function() {});
 	},
 
 	renderAsu: function() {
@@ -510,14 +506,21 @@ return baseclass.extend({
 			if (!res || res.error)
 				return this.showError(_('The update could not be started. Try again.'));
 
-			ui.showModal(_('Installing the update'), [
-				E('p', { 'class': 'spinning' }, _('The router is installing the update. Do not unplug it.'))
-			]);
+			const text = E('p', { 'class': 'spinning' }, E('strong', _('The router is installing the update. Do not unplug it.')));
+			ui.showModal(_('Installing the update'), [ text ]);
 
-			if (res.keep)
-				ui.awaitReconnect(window.location.host);
-			else
-				ui.awaitReconnect(window.location.host, '192.168.1.1', 'openwrt.lan');
+			/* after a reset the router comes back on its default address */
+			const hosts = [ window.location.host ];
+			if (!res.keep)
+				hosts.push('192.168.1.1', 'openwrt.lan');
+
+			common.waitForRestart(hosts, function() {
+				dom.content(text, E('strong', _('The router restarts. The page opens again when it is back.')));
+			}).then(function(origin) {
+				window.location.href = common.updatePageUrl(origin);
+			}, function(why) {
+				common.showWaitError(why, false);
+			});
 		}, this));
 	}
 });

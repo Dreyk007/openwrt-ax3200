@@ -262,6 +262,15 @@ msgstr "Пакеты изменили файлы настроек: %s. Преж�
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Обновить сейчас» ещё раз."
 
+msgid "The router did not answer again. Check it and reload this page."
+msgstr "Роутер так и не ответил. Проверьте его и перезагрузите эту страницу."
+
+msgid "The router did not restart. It is still running; check it and reload this page."
+msgstr "Роутер не перезагрузился. Он всё ещё работает — проверьте его и перезагрузите эту страницу."
+
+msgid "The router did not start installing the update. It is still running the same firmware; you can try again."
+msgstr "Роутер не начал установку обновления. На нём по-прежнему та же прошивка; можно попробовать ещё раз."
+
 msgid "The router does not accept this firmware file."
 msgstr "Роутер не принимает этот файл прошивки."
 
@@ -270,6 +279,9 @@ msgstr "Роутер устанавливает обновление. Не от�
 
 msgid "The router restarted after installing the packages."
 msgstr "После установки пакетов роутер перезагрузился."
+
+msgid "The router restarts. The page opens again when it is back."
+msgstr "Роутер перезагружается. Страница откроется снова, когда он вернётся."
 
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr "Роутер начнёт устанавливать ваши пакеты примерно в %s, когда после загрузки заработают интернет и DNS."

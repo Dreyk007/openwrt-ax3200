@@ -156,6 +156,13 @@ return baseclass.extend({
 
 	/* called on every refresh of the Overview page; the include itself shows no section */
 	render: function(d) {
+		/* blocks the page while the packages come back after an update, as on the update page; a
+		 * failed status leaves the modal as it was */
+		if (d) {
+			if (!this.restoreModal)
+				this.restoreModal = common.createRestoreModal(null);
+			this.restoreModal.update(d);
+		}
 		last = pending(d);
 		lastPackages = packagesNotice(d);
 		lastBuild = (d && d.build && d.build.name) || '';

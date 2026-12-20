@@ -2,6 +2,7 @@
 'require rpc';
 'require dom';
 'require baseclass';
+'require ui';
 
 /* What the update page and the Overview notice share: the rpc calls, the constants, the date
  * and size formatters, the error texts and the restore state of the user's packages. */
@@ -144,6 +145,193 @@ function feature(d, name) {
 	return !!f[name];
 }
 
+/* ---- waiting for the router to restart after an install or a restore ---- */
+
+/* how long sysupgrade may take until its services stop answering, and the router until it is
+ * back after the restart (seconds) */
+const DOWN_TIMEOUT = 180;
+const UP_TIMEOUT = 300;
+
+/* one ping of a host at a protocol; resolves its origin ("http://host/") */
+function probe(proto, host) {
+	return ui.pingDevice(proto, host).then(function(ev) {
+		return ev.target.src.replace(/^(https?:\/\/[^\/]+).*$/, '$1/');
+	});
+}
+
+/* the probes of the hosts: plain http, and https for this page's own host when it is https */
+function hostProbes(hosts) {
+	const probes = [];
+	hosts.forEach(function(h) {
+		probes.push([ 'http', h ]);
+		if (h == window.location.host && window.location.protocol == 'https:')
+			probes.push([ 'https', h ]);
+	});
+	return probes;
+}
+
+/* the origin of the first host that answers, or null */
+function pingAny(probes) {
+	return Promise.all(probes.map(function(p) {
+		return probe(p[0], p[1]).catch(function() { return null; });
+	})).then(function(res) {
+		return res.find(function(x) { return !!x; }) || null;
+	});
+}
+
+/*
+ * Waits until the router stops answering (three probes in a row without an answer), then until
+ * it answers again; onStopped() is called once when it stopped. Resolves the origin it answers
+ * on; rejects 'down' when it never stopped (sysupgrade returned: it failed) or 'up' when it did
+ * not come back in time.
+ */
+function waitForRestart(hosts, onStopped) {
+	const probes = hostProbes(hosts);
+	return new Promise(function(resolve, reject) {
+		let stopped = false, miss = 0, started = Date.now(), stoppedAt = 0;
+		function step() {
+			pingAny(probes).then(function(origin) {
+				const now = Date.now();
+				if (!stopped) {
+					if (origin) {
+						miss = 0;
+						if (now - started >= DOWN_TIMEOUT * 1000)
+							return reject('down');
+					}
+					else if (++miss >= 3) {
+						stopped = true;
+						stoppedAt = now;
+						if (onStopped)
+							onStopped();
+					}
+				}
+				else if (origin)
+					return resolve(origin);
+				else if (now - stoppedAt >= UP_TIMEOUT * 1000)
+					return reject('up');
+				window.setTimeout(step, stopped ? 2000 : 1000);
+			});
+		}
+		step();
+	});
+}
+
+/* the update page on the answered origin, to open after the restart */
+function updatePageUrl(origin) {
+	return origin + L.url('admin/system/fwupdate').replace(/^\/+/, '');
+}
+
+/* why the wait for the router ended early; shown instead of waiting forever.
+ * restart: the router was restarting after a restore, else it was installing an update. */
+function showWaitError(why, restart) {
+	ui.showModal(restart ? _('Restarting the router') : _('Update'), [
+		E('p', (why == 'down')
+			? (restart
+				? _('The router did not restart. It is still running; check it and reload this page.')
+				: _('The router did not start installing the update. It is still running the same firmware; you can try again.'))
+			: _('The router did not answer again. Check it and reload this page.')),
+		E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
+	]);
+}
+
+/* ---- the restore of the user's packages after an update ---- */
+
+/*
+ * The step of the restore that blocks the page with a modal, or null when nothing is going on.
+ * Waiting for the connection is not blocked: the WAN may need fixing on the page meanwhile.
+ * cancel: the restore can still be cancelled (only while pending).
+ * restarting: the packages are installed and the router restarts now.
+ */
+function restoreStep(d) {
+	const pk = d && d.packages;
+	if (!d || d.off || !pk)
+		return null;
+	if (rebootPending(d))
+		return { key: 'restart', text: _('Your packages are installed. The router restarts now.'), spin: true, cancel: false, restarting: true };
+	if (pk.state == 'pending') {
+		if (pk.phase == 'connecting')
+			return { key: 'connecting', text: _('Checking the connection to the package repositories…'), spin: true, cancel: true };
+		if (pk.next)
+			return { key: 'next:' + pk.next, text: _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(fmtClock(pk.next)), spin: false, cancel: true };
+		return { key: 'soon', text: _('Your packages are installed in a moment.'), spin: true, cancel: true };
+	}
+	if (pk.state == 'running')
+		return { key: 'running', text: _('Installing your packages…'), spin: true, cancel: false };
+	return null;
+}
+
+/*
+ * The modal that blocks the update page and the Overview while the packages come back: updated
+ * with the status on every poll, its nodes rebuilt only when the step changes, closed when no
+ * step is left. Cancel calls the rpc and then onChange. At the restart it waits for the router
+ * to go and come back and opens the update page on it.
+ */
+function createRestoreModal(onChange) {
+	let open = false, key = null, text = null, note = null, cancel = null;
+	let restarting = false;
+
+	function close() {
+		if (open) {
+			ui.hideModal();
+			open = false; key = null; text = null; note = null; cancel = null;
+		}
+	}
+
+	function update(d) {
+		if (restarting)
+			return;
+		const step = restoreStep(d);
+		if (!step) {
+			close();
+			return;
+		}
+		if (open && step.key == key)
+			return;
+		if (!open) {
+			text = E('p', { 'class': step.spin ? 'spinning' : '' }, E('strong', step.text));
+			note = E('p', {}, _('After installing your packages the router restarts once.'));
+			cancel = E('button', {
+				'class': 'btn cbi-button',
+				'click': function() {
+					cancel.disabled = true;
+					return callPackagesCancel().then(function() {
+						if (onChange)
+							return onChange();
+					}, function() {
+						cancel.disabled = false;
+					});
+				}
+			}, _('Cancel'));
+			ui.showModal(_('Your packages after the update'), [
+				text,
+				note,
+				E('div', { 'class': 'right' }, cancel)
+			]);
+			open = true;
+		}
+		else {
+			dom.content(text, E('strong', step.text));
+			text.className = step.spin ? 'spinning' : '';
+		}
+		key = step.key;
+		cancel.style.display = step.cancel ? '' : 'none';
+		note.style.display = step.restarting ? 'none' : '';
+		if (step.restarting) {
+			restarting = true;
+			waitForRestart([ window.location.host ], null).then(function(origin) {
+				window.location.href = updatePageUrl(origin);
+			}, function(why) {
+				/* restarting stays set: the next poll must not replace the error with
+				 * another wait for the same restart */
+				close();
+				showWaitError(why, true);
+			});
+		}
+	}
+
+	return { update: update, close: close };
+}
+
 /* LuCI takes a module's factory for a class and hands out an instance with these
  * members; they all work on the closures declared above. */
 return baseclass.extend({
@@ -152,5 +340,6 @@ return baseclass.extend({
 	callPackagesRetry, callPackagesCancel, callPackagesDismiss, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
-	names, downloadError, rebootPending, feature, supportLine
+	names, downloadError, rebootPending, feature, supportLine,
+	waitForRestart, updatePageUrl, showWaitError, restoreStep, createRestoreModal
 });
