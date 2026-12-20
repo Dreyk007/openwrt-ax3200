@@ -1,25 +1,46 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Dreyk <dreyksmail@gmail.com>
 Date: Thu, 19 Nov 2026 22:09:34 +0200
-Subject: [PATCH] luci-mod-network: add auto-channel checkboxes for DFS and channels 12-13
+Subject: [PATCH] luci-mod-network: keep only the channels 12-13 checkbox of auto channel
 
-Add two checkboxes under General Setup for mac80211 radios when the
-channel is set to auto:
-- 2.4 GHz: toggle channels between 1-13 and 1-11 (preserve custom lists);
-- 5 GHz: toggle acs_exclude_dfs between 0 (included) and 1 (excluded).
-
-Both options set retain=true so fixed-channel saves do not remove
-stored ACS presets, with Russian translations in luci-base.
+Add one auto-channel checkbox under General Setup for mac80211 radios when
+the channel is set to auto on 2.4 GHz: toggle channels between 1-13 and
+1-11 (preserve custom lists). The option sets retain=true so fixed-channel
+saves do not remove the stored preset. Upstream's 5 GHz DFS checkbox
+(acs_exclude_dfs) is used as it is; fill in the Russian label and
+description of that checkbox in luci-base/po/ru/base.po until LuCI's own
+ru catalogue has them, and keep our Russian strings for the channels
+12-13 checkbox.
 ---
- modules/luci-base/po/ru/base.po               | 20 ++++++++
- .../resources/view/network/wireless.js        | 46 +++++++++++++++++++
- 2 files changed, 66 insertions(+)
+ modules/luci-base/po/ru/base.po                    | 18 ++++++++++-
+ .../luci-static/resources/view/network/wireless.js | 36 ++++++++++++++++++++++
+ 2 files changed, 53 insertions(+), 1 deletion(-)
 
 diff --git a/modules/luci-base/po/ru/base.po b/modules/luci-base/po/ru/base.po
-index faa63a5..c7ccc43 100644
+index aa1e3fc..3a9fd76 100644
 --- a/modules/luci-base/po/ru/base.po
 +++ b/modules/luci-base/po/ru/base.po
-@@ -15721,3 +15721,23 @@ msgstr "{example_nx} возвращает {nxdomain}."
+@@ -1794,6 +1794,10 @@ msgid ""
+ "to leave the channel when a radar is detected. Where all 5 GHz channels are "
+ "DFS channels, no channel is found then."
+ msgstr ""
++"Автовыбор канала пропускает DFS-каналы. Для них перед запуском точки "
++"доступа нужна проверка радаров от 1 до 10 минут, а при обнаружении радара "
++"точка доступа должна покинуть канал. Там, где все каналы 5 ГГц — "
++"DFS-каналы, канал тогда не найдётся."
+ 
+ #: protocols/luci-proto-vxlan/htdocs/luci-static/resources/protocol/vxlan.js:97
+ #: protocols/luci-proto-vxlan/htdocs/luci-static/resources/protocol/vxlan6.js:97
+@@ -4484,7 +4488,7 @@ msgstr ""
+ 
+ #: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js:1024
+ msgid "Exclude DFS channels"
+-msgstr ""
++msgstr "Исключить DFS-каналы"
+ 
+ #: modules/luci-mod-network/htdocs/luci-static/resources/view/network/dhcp.js:441
+ #: modules/luci-mod-network/htdocs/luci-static/resources/view/network/dns.js:285
+@@ -15811,3 +15815,15 @@ msgstr "{example_nx} возвращает {nxdomain}."
  #: modules/luci-compat/luasrc/view/cbi/delegator.htm:20
  msgid "« Back"
  msgstr "« Назад"
@@ -35,22 +56,14 @@ index faa63a5..c7ccc43 100644
 +#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
 +msgid "Custom channel list (%s) is kept unchanged"
 +msgstr "Свой список каналов (%s) оставлен без изменений"
-+
-+#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
-+msgid "Include DFS channels in automatic channel selection"
-+msgstr "Автовыбор включая DFS-каналы"
-+
-+#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
-+msgid "DFS channels need a radar check of 1 to 10 minutes before the access point starts, and the access point must leave the channel when a radar appears. Where every 5 GHz channel needs a radar check, automatic selection works only with this box on."
-+msgstr "Для DFS-каналов перед запуском точки доступа нужна проверка радаров от 1 до 10 минут, а при обнаружении радара точка доступа должна покинуть канал. Там, где все каналы 5 ГГц требуют проверки радаров, автовыбор работает только с этой галочкой."
 diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
-index 7ad2e0a..5c2e9a7 100644
+index 31feb60..591a032 100644
 --- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
 +++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
-@@ -1021,6 +1021,52 @@ return view.extend({
- 				o.ucisection = s.section;
- 
+@@ -1023,6 +1023,42 @@ return view.extend({
  				if (hwtype == 'mac80211') {
+ 					o = ss.taboption('general', form.Flag, 'acs_exclude_dfs', _('Exclude DFS channels'), _('Automatic channel selection skips the DFS channels. These need a radar check of 1 to 10 minutes before the access point starts, and the access point has to leave the channel when a radar is detected. Where all 5 GHz channels are DFS channels, no channel is found then.'));
+ 					o.depends({'_freq': /,5g,auto$/});
 +					const devName = radioNet.getWifiDeviceName();
 +					const devChannels = uci.get('wireless', devName, 'channels');
 +					const chanStr = Array.isArray(devChannels) ? devChannels.join(' ') : (devChannels || '');
@@ -87,19 +100,6 @@ index 7ad2e0a..5c2e9a7 100644
 +						};
 +					}
 +
-+					o = ss.taboption('general', form.Flag, 'acs_exclude_dfs',
-+						_('Include DFS channels in automatic channel selection'),
-+						_('DFS channels need a radar check of 1 to 10 minutes before the access point starts, and the access point must leave the channel when a radar appears. Where every 5 GHz channel needs a radar check, automatic selection works only with this box on.'));
-+					o.depends({ '_freq': /^(?!(?:VHT|HE|EHT)160,|EHT320,)[^,]*,5g,auto$/ });
-+					o.enabled = '0';
-+					o.disabled = '1';
-+					o.default = '0';
-+					o.rmempty = false;
-+					o.retain = true;
-+
+ 
  					o = ss.taboption('general', form.Flag, 'legacy_rates', _('Allow legacy 802.11b rates'), _('Legacy or badly behaving devices may require legacy 802.11b rates to interoperate. Airtime efficiency may be significantly reduced where these are used. It is recommended to not allow 802.11b rates where possible.'));
  					o.depends({'_freq': '2g', '!contains': true});
- 
--- 
-2.53.0
-
