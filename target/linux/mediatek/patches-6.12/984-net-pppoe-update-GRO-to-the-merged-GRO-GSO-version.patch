@@ -33,10 +33,9 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
   drivers/net/ppp/pppoe.c | 73 +++++++++++++++++++++--------------------
   1 file changed, 37 insertions(+), 36 deletions(-)
 
-diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
 --- a/drivers/net/ppp/pppoe.c
 +++ b/drivers/net/ppp/pppoe.c
-@@ -1186,23 +1186,29 @@ static struct pernet_operations pppoe_net_ops = {
+@@ -1187,23 +1187,29 @@ static struct pernet_operations pppoe_ne
  };
  
  static u16
@@ -72,7 +71,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  }
  
  static struct sk_buff *pppoe_gro_receive(struct list_head *head,
-@@ -1210,26 +1216,27 @@ static struct sk_buff *pppoe_gro_receive(struct list_head *head,
+@@ -1211,26 +1217,27 @@ static struct sk_buff *pppoe_gro_receive
  {
  	const struct packet_offload *ptype;
  	unsigned int hlen, off_pppoe;
@@ -107,7 +106,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  	ptype = gro_find_receive_by_type(type);
  	if (!ptype)
  		goto out;
-@@ -1237,18 +1244,18 @@ static struct sk_buff *pppoe_gro_receive(struct list_head *head,
+@@ -1238,18 +1245,18 @@ static struct sk_buff *pppoe_gro_receive
  	flush = 0;
  
  	list_for_each_entry(p, head, list) {
@@ -130,7 +129,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  
  	pp = indirect_call_gro_receive_inet(ptype->callbacks.gro_receive,
  					    ipv6_gro_receive, inet_gro_receive,
-@@ -1265,32 +1272,26 @@ static int pppoe_gro_complete(struct sk_buff *skb, int nhoff)
+@@ -1266,32 +1273,26 @@ static int pppoe_gro_complete(struct sk_
  	struct pppoe_hdr *phdr = (struct pppoe_hdr *)(skb->data + nhoff);
  	__be16 type = pppoe_hdr_proto(phdr);
  	struct packet_offload *ptype;
@@ -168,7 +167,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  	struct pppoe_hdr *phdr;
  	__be16 orig_type, type;
  	int len, nhoff;
-@@ -1298,7 +1299,7 @@ static struct sk_buff *pppoe_gso_segment(struct sk_buff *skb,
+@@ -1299,7 +1300,7 @@ static struct sk_buff *pppoe_gso_segment
  	skb_reset_network_header(skb);
  	nhoff = skb_network_header(skb) - skb_mac_header(skb);
  
@@ -177,7 +176,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  		goto out;
  
  	phdr = (struct pppoe_hdr *)skb_network_header(skb);
-@@ -1308,13 +1309,11 @@ static struct sk_buff *pppoe_gso_segment(struct sk_buff *skb,
+@@ -1309,13 +1310,11 @@ static struct sk_buff *pppoe_gso_segment
  		goto out;
  
  	orig_type = skb->protocol;
@@ -194,7 +193,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  
  	skb = segs;
  	do {
-@@ -1356,7 +1355,8 @@ static int __init pppoe_init(void)
+@@ -1357,7 +1356,8 @@ static int __init pppoe_init(void)
  	if (err)
  		goto out_unregister_pppoe_proto;
  
@@ -204,7 +203,7 @@ diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
  	dev_add_pack(&pppoes_ptype);
  	dev_add_pack(&pppoed_ptype);
  	register_netdevice_notifier(&pppoe_notifier);
-@@ -1376,7 +1376,8 @@ static void __exit pppoe_exit(void)
+@@ -1377,7 +1377,8 @@ static void __exit pppoe_exit(void)
  	unregister_netdevice_notifier(&pppoe_notifier);
  	dev_remove_pack(&pppoed_ptype);
  	dev_remove_pack(&pppoes_ptype);

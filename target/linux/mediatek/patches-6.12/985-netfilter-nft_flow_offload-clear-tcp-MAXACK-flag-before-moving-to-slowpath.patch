@@ -21,10 +21,9 @@ Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
   net/netfilter/nf_flow_table_core.c | 14 ++++++++++++--
   1 file changed, 12 insertions(+), 2 deletions(-)
 
-diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c
-@@ -160,10 +160,20 @@ void flow_offload_route_init(struct flow_offload *flow,
+@@ -160,10 +160,20 @@ void flow_offload_route_init(struct flow
  }
  EXPORT_SYMBOL_GPL(flow_offload_route_init);
  
@@ -46,7 +45,7 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
  }
  
  static void flow_offload_fixup_ct(struct nf_conn *ct)
-@@ -175,7 +185,7 @@ static void flow_offload_fixup_ct(struct nf_conn *ct)
+@@ -175,7 +185,7 @@ static void flow_offload_fixup_ct(struct
  	if (l4num == IPPROTO_TCP) {
  		struct nf_tcp_net *tn = nf_tcp_pernet(net);
  

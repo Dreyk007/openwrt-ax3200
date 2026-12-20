@@ -21,10 +21,9 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
   drivers/net/ppp/pppoe.c | 12 ++++++------
   1 file changed, 6 insertions(+), 6 deletions(-)
 
-diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
 --- a/drivers/net/ppp/pppoe.c
 +++ b/drivers/net/ppp/pppoe.c
-@@ -137,15 +137,15 @@ static inline int cmp_addr(struct pppoe_addr *a, __be16 sid, char *addr)
+@@ -137,15 +137,15 @@ static inline int cmp_addr(struct pppoe_
  #error 8 must be a multiple of PPPOE_HASH_BITS
  #endif
  

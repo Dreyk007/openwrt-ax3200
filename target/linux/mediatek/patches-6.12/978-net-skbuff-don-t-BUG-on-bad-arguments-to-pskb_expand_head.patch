@@ -29,7 +29,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 
 --- a/net/core/skbuff.c
 +++ b/net/core/skbuff.c
-@@ -2279,9 +2279,15 @@ int pskb_expand_head(struct sk_buff *skb
+@@ -2291,9 +2291,15 @@ int pskb_expand_head(struct sk_buff *skb
  	u8 *data;
  	int i;
  

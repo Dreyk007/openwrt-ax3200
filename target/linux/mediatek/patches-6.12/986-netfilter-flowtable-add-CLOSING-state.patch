@@ -38,29 +38,26 @@ Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
   6.14). NF_FLOW_CLOSING is added at the end of enum nf_flow_flags instead
   of after NF_FLOW_DNAT, so that the bits of the existing flags stay where
   they are for kernel modules built against the official 6.12 headers.
-  nf_ct_refresh() still takes an skb in 6.12 (its removal, 31768596b15a,
-  is not backported); it is only used for accounting, so pass NULL. ]
+  nf_ct_refresh() takes the conntrack entry and the extra timeout in
+  6.12.121; its skb argument is gone, so no accounting pointer is passed. ]
 ---
   include/net/netfilter/nf_flow_table.h |  1 +
   net/netfilter/nf_flow_table_core.c    | 72 ++++++++++++++++++++-------
   net/netfilter/nf_flow_table_ip.c      |  6 ++-
   3 files changed, 59 insertions(+), 20 deletions(-)
-
-diff --git a/include/net/netfilter/nf_flow_table.h b/include/net/netfilter/nf_flow_table.h
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
 @@ -170,6 +170,7 @@ enum nf_flow_flags {
- 	NF_FLOW_HW_PENDING,
+ 	NF_FLOW_HW_DEAD,
  	NF_FLOW_HW_BIDIRECTIONAL,
  	NF_FLOW_HW_ESTABLISHED,
 +	NF_FLOW_CLOSING,
  };
  
  enum flow_offload_type {
-diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c
-@@ -160,11 +160,23 @@ void flow_offload_route_init(struct flow_offload *flow,
+@@ -160,11 +160,23 @@ void flow_offload_route_init(struct flow
  }
  EXPORT_SYMBOL_GPL(flow_offload_route_init);
  
@@ -85,7 +82,7 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
  	/* Conntrack state is outdated due to offload bypass.
  	 * Clear IP_CT_TCP_FLAG_MAXACK_SET, otherwise conntracks
  	 * TCP reset validation will fail.
-@@ -176,36 +188,58 @@ static void flow_offload_fixup_tcp(struct nf_conn *ct)
+@@ -176,36 +188,58 @@ static void flow_offload_fixup_tcp(struc
  	spin_unlock_bh(&ct->lock);
  }
  
@@ -101,11 +98,10 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
  
  	if (l4num == IPPROTO_TCP) {
 -		struct nf_tcp_net *tn = nf_tcp_pernet(net);
--
--		flow_offload_fixup_tcp(ct);
 +		const struct nf_tcp_net *tn = nf_tcp_pernet(net);
 +		u8 tcp_state;
-+
+ 
+-		flow_offload_fixup_tcp(ct);
 +		/* Enter CLOSE state if fin/rst packet has been seen, this
 +		 * allows TCP reopen from conntrack. Otherwise, pick up from
 +		 * the last seen TCP state.
@@ -151,11 +147,11 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
 -		WRITE_ONCE(ct->timeout, nfct_time_stamp + timeout);
 +	if (closing ||
 +	    nf_flow_timeout_delta(READ_ONCE(ct->timeout)) > (__s32)timeout)
-+		nf_ct_refresh(ct, NULL, timeout);
++		nf_ct_refresh(ct, timeout);
  }
  
  static void flow_offload_route_release(struct flow_offload *flow)
-@@ -334,18 +368,14 @@ void flow_offload_refresh(struct nf_flowtable *flow_table,
+@@ -334,18 +368,14 @@ void flow_offload_refresh(struct nf_flow
  	else
  		return;
  
@@ -176,16 +172,16 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
  static void flow_offload_del(struct nf_flowtable *flow_table,
  			     struct flow_offload *flow)
  {
-@@ -362,7 +392,7 @@ void flow_offload_teardown(struct flow_offload *flow)
+@@ -362,7 +392,7 @@ void flow_offload_teardown(struct flow_o
  {
  	clear_bit(IPS_OFFLOAD_BIT, &flow->ct->status);
- 	set_bit(NF_FLOW_TEARDOWN, &flow->flags);
--	flow_offload_fixup_ct(flow->ct);
-+	flow_offload_fixup_ct(flow);
+ 	if (!test_and_set_bit(NF_FLOW_TEARDOWN, &flow->flags))
+-		flow_offload_fixup_ct(flow->ct);
++		flow_offload_fixup_ct(flow);
  }
  EXPORT_SYMBOL_GPL(flow_offload_teardown);
  
-@@ -448,6 +478,10 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
+@@ -562,6 +592,10 @@ static void nf_flow_offload_gc_step(stru
  		} else {
  			flow_offload_del(flow_table, flow);
  		}
@@ -196,10 +192,9 @@ diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_co
  	} else if (test_bit(NF_FLOW_HW, &flow->flags)) {
  		nf_flow_offload_stats(flow_table, flow);
  	}
-diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
-@@ -28,11 +28,15 @@ static int nf_flow_state_check(struct flow_offload *flow, int proto,
+@@ -28,11 +28,15 @@ static int nf_flow_state_check(struct fl
  		return 0;
  
  	tcph = (void *)(skb_network_header(skb) + thoff);

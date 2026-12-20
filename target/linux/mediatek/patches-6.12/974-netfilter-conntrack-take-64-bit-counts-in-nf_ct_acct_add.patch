@@ -20,11 +20,9 @@ Signed-off-by: Chad Monroe <chad@monroe.io>
  net/netfilter/nf_conntrack_core.c         | 3 +--
  2 files changed, 2 insertions(+), 4 deletions(-)
 
-diff --git a/include/net/netfilter/nf_conntrack_acct.h b/include/net/netfilter/nf_conntrack_acct.h
-index a120685..a6700a0 100644
 --- a/include/net/netfilter/nf_conntrack_acct.h
 +++ b/include/net/netfilter/nf_conntrack_acct.h
-@@ -65,8 +65,7 @@ static inline void nf_ct_set_acct(struct net *net, bool enable)
+@@ -65,8 +65,7 @@ static inline void nf_ct_set_acct(struct
  #endif
  }
  
@@ -34,8 +32,6 @@ index a120685..a6700a0 100644
  
  static inline void nf_ct_acct_update(struct nf_conn *ct, u32 dir,
  				     unsigned int bytes)
-diff --git a/net/netfilter/nf_conntrack_core.c b/net/netfilter/nf_conntrack_core.c
-index e232fd6..a42d915 100644
 --- a/net/netfilter/nf_conntrack_core.c
 +++ b/net/netfilter/nf_conntrack_core.c
 @@ -917,8 +917,7 @@ out:

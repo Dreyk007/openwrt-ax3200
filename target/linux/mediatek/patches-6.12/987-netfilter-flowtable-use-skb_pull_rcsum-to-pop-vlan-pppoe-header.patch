@@ -17,10 +17,9 @@ Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
   net/netfilter/nf_flow_table_ip.c | 4 ++--
   1 file changed, 2 insertions(+), 2 deletions(-)
 
-diff --git a/net/netfilter/nf_flow_table_ip.c b/net/netfilter/nf_flow_table_ip.c
 --- a/net/netfilter/nf_flow_table_ip.c
 +++ b/net/netfilter/nf_flow_table_ip.c
-@@ -320,13 +320,13 @@ static void nf_flow_encap_pop(struct sk_buff *skb,
+@@ -321,13 +321,13 @@ static void nf_flow_encap_pop(struct sk_
  		switch (skb->protocol) {
  		case htons(ETH_P_8021Q):
  			vlan_hdr = (struct vlan_hdr *)skb->data;

@@ -23,7 +23,7 @@ Signed-off-by: Dreyk <dreyksmail@gmail.com>
 ---
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -987,14 +987,6 @@
+@@ -987,15 +987,6 @@ out:
  	nf_flow_offload_destroy(flow_rule);
  }
  
@@ -33,12 +33,13 @@ Signed-off-by: Dreyk <dreyksmail@gmail.com>
 -	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
 -	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
 -		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
+-	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
 -}
 -
  static void flow_offload_tuple_stats(struct flow_offload_work *offload,
  				     enum flow_offload_tuple_dir dir,
  				     struct flow_stats *stats)
-@@ -1031,6 +1023,22 @@
+@@ -1032,6 +1023,23 @@ static void flow_offload_work_stats(stru
  	}
  }
  
@@ -56,6 +57,7 @@ Signed-off-by: Dreyk <dreyksmail@gmail.com>
 +	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
 +	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
 +		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
++	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
 +}
 +
  static void flow_offload_work_handler(struct work_struct *work)

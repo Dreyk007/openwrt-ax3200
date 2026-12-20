@@ -37,8 +37,6 @@ Link: https://github.com/cmonroe/target-cascade/blob/smartrg-master/cascade/patc
  net/netfilter/nf_flow_table_offload.c | 36 ++++++++++++++++++++++++---
  3 files changed, 34 insertions(+), 4 deletions(-)
 
-diff --git a/include/net/netfilter/nf_flow_table.h b/include/net/netfilter/nf_flow_table.h
-index 4d66353..56b5a72 100644
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
 @@ -183,6 +183,7 @@ struct flow_offload {
@@ -49,11 +47,9 @@ index 4d66353..56b5a72 100644
  	struct rcu_head				rcu_head;
  };
  
-diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
-index ea7283e..2c83359 100644
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c
-@@ -283,6 +283,7 @@ int flow_offload_add(struct nf_flowtable *flow_table, struct flow_offload *flow)
+@@ -283,6 +283,7 @@ int flow_offload_add(struct nf_flowtable
  	int err;
  
  	flow->timeout = nf_flowtable_time_stamp + flow_offload_get_timeout(flow);
@@ -61,8 +57,6 @@ index ea7283e..2c83359 100644
  
  	err = rhashtable_insert_fast(&flow_table->rhashtable,
  				     &flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].node,
-diff --git a/net/netfilter/nf_flow_table_offload.c b/net/netfilter/nf_flow_table_offload.c
-index 289ef14..95c4e2b 100644
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
 @@ -25,6 +25,7 @@ struct flow_offload_work {
@@ -73,7 +67,7 @@ index 289ef14..95c4e2b 100644
  };
  
  #define NF_FLOW_DISSECTOR(__match, __type, __field)	\
-@@ -1007,9 +1008,15 @@ static void flow_offload_work_stats(struct flow_offload_work *offload)
+@@ -1007,9 +1008,15 @@ static void flow_offload_work_stats(stru
  		flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_REPLY,
  					 &stats[1]);
  
@@ -92,7 +86,7 @@ index 289ef14..95c4e2b 100644
  
  	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
  		if (stats[0].pkts)
-@@ -1105,6 +1112,7 @@ nf_flow_offload_work_alloc(struct nf_flowtable *flowtable,
+@@ -1101,6 +1108,7 @@ nf_flow_offload_work_alloc(struct nf_flo
  	}
  
  	offload->cmd = cmd;
@@ -100,7 +94,7 @@ index 289ef14..95c4e2b 100644
  	offload->flow = flow;
  	offload->flowtable = flowtable;
  	INIT_WORK(&offload->work, flow_offload_work_handler);
-@@ -1138,20 +1146,40 @@ void nf_flow_offload_del(struct nf_flowtable *flowtable,
+@@ -1134,20 +1142,40 @@ void nf_flow_offload_del(struct nf_flowt
  	flow_offload_queue_work(offload);
  }
  

@@ -27,11 +27,9 @@ Signed-off-by: Chad Monroe <chad@monroe.io>
  net/netfilter/nf_flow_table_offload.c |  6 ++++++
  3 files changed, 25 insertions(+)
 
-diff --git a/include/net/netfilter/nf_flow_table.h b/include/net/netfilter/nf_flow_table.h
-index 2709725..4d66353 100644
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -290,6 +290,7 @@ void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
+@@ -290,6 +290,7 @@ void nf_flow_table_gc_cleanup(struct nf_
  void nf_flow_table_cleanup(struct net_device *dev);
  
  int nf_flow_table_init(struct nf_flowtable *flow_table);
@@ -39,11 +37,9 @@ index 2709725..4d66353 100644
  void nf_flow_table_free(struct nf_flowtable *flow_table);
  
  void flow_offload_teardown(struct flow_offload *flow);
-diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
-index 0983f89..ea7283e 100644
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c
-@@ -604,6 +604,24 @@ void nf_flow_table_cleanup(struct net_device *dev)
+@@ -718,6 +718,24 @@ void nf_flow_table_cleanup(struct net_de
  }
  EXPORT_SYMBOL_GPL(nf_flow_table_cleanup);
  
@@ -68,11 +64,9 @@ index 0983f89..ea7283e 100644
  void nf_flow_table_free(struct nf_flowtable *flow_table)
  {
  	mutex_lock(&flowtable_lock);
-diff --git a/net/netfilter/nf_flow_table_offload.c b/net/netfilter/nf_flow_table_offload.c
-index aa76776..289ef14 100644
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -1271,6 +1271,12 @@ int nf_flow_table_offload_setup(struct nf_flowtable *flowtable,
+@@ -1267,6 +1267,12 @@ int nf_flow_table_offload_setup(struct n
  	if (!nf_flowtable_hw_offload(flowtable))
  		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
  
