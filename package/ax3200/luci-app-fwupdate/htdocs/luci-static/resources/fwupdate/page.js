@@ -78,7 +78,7 @@ return baseclass.extend({
 				E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 				E('div', { 'class': 'cbi-map-descr' },
 					_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
-				common.supportLine(this.data.support) || '',
+				E('div', { 'id': 'fwupdate-support' }),
 				E('div', { 'id': 'fwupdate-asu' }),
 				E('div', { 'class': 'cbi-section' }, [ E('h3', _('Installed firmware')), E('div', { 'id': 'fwupdate-installed' }) ]),
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-packages' }),
@@ -104,10 +104,21 @@ return baseclass.extend({
 			]);
 			ui.awaitReconnect(window.location.host);
 		}
+		this.renderSupport();
 		this.renderAsu();
 		this.renderInstalled();
 		this.renderPackages();
 		this.renderRelease();
+	},
+
+	/* drawn again only for a new link, so that the button is not replaced under the pointer */
+	renderSupport: function() {
+		const node = this.node('fwupdate-support');
+		const url = this.data.support || '';
+		if (!node || node.getAttribute('data-url') === url)
+			return;
+		node.setAttribute('data-url', url);
+		dom.content(node, common.supportLine(url) || null);
 	},
 
 	/* the page while the module is off: no form, only the switch row and how to update by hand */
@@ -116,7 +127,7 @@ return baseclass.extend({
 			E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
-			common.supportLine(this.data.support) || '',
+			E('div', { 'id': 'fwupdate-support' }),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', _('Settings')),
 				this.switchRow()
@@ -127,6 +138,7 @@ return baseclass.extend({
 				'.'
 			]))
 		]);
+		this.renderSupport();
 		poll.add(L.bind(this.pollStatus, this), 5);
 		return this.root;
 	},
@@ -255,19 +267,9 @@ return baseclass.extend({
 		else if (st && st.checked)
 			last = common.fmtTime(st.checked) + (st.error ? ' · ' + _('failed: %s').format(common.checkError(st.error)) : '');
 
-		let updater = null;
-		if (common.feature(d, 'self_update') && d.updater) {
-			const tag = d.updater.active || '';
-			const m = /-r([0-9]+)$/.exec(tag);
-			updater = row(_('Updater'), tag
-				? _('from %s').format(m ? 'r' + m[1] : tag)
-				: _('built-in'));
-		}
-
 		dom.content(this.node('fwupdate-installed'), [
 			E('table', { 'class': 'table' }, [
 				row(_('Release'), inst.release || _('local build')),
-				updater,
 				row(_('Last check'), last),
 				(st && st.error && st.success) ? row(_('Last successful check'), common.fmtTime(st.success)) : ''
 			]),

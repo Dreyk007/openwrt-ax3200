@@ -22,8 +22,8 @@ const callPackagesDismiss = rpc.declare({ object: 'luci.fwupdate', method: 'pack
 /* the page checks again when it opens and the last successful check is older than this (seconds) */
 const CHECK_AGE = 3600;
 
-/* Bootstrap shows lists in sections without bullets */
-const LIST_STYLE = 'margin:0 0 0 1.4em; list-style:disc';
+/* Bootstrap shows lists in sections without bullets; long words and URLs wrap on a narrow page */
+const LIST_STYLE = 'margin:0 0 0 1.4em; list-style:disc; overflow-wrap:anywhere';
 
 /* Notes in release.json come in English and Russian; LuCI sets the page language on <html> */
 function noteText(r) {
@@ -108,13 +108,27 @@ function downloadError(dl) {
 	}
 }
 
-/* the support link line under a page description, null when there is no link */
+/* the support line under a page description with the build's support button (the yellow of the
+ * README badge, in the theme's font, no image); null when there is no link */
 function supportLine(url) {
 	if (!url)
 		return null;
-	return E('div', { 'class': 'cbi-map-descr' }, [
-		_('☕ Enjoying this build?'), ' ',
-		E('a', { 'href': url, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
+
+	if (!document.getElementById('fwupdate-support-style')) {
+		document.head.appendChild(E('style', { 'id': 'fwupdate-support-style', 'type': 'text/css' },
+			'.fwupdate-support{display:flex;flex-wrap:wrap;align-items:center;gap:.4em .8em}' +
+			'.fwupdate-support-text{font-weight:600;font-size:1.08em}' +
+			'a.fwupdate-support-btn,a.fwupdate-support-btn:link,a.fwupdate-support-btn:visited{' +
+			'display:inline-block;padding:.2em .7em;border-radius:5px;background:#ffdd00;color:#000;' +
+			'font-size:.85em;font-weight:700;letter-spacing:.03em;text-transform:uppercase;' +
+			'text-decoration:none;line-height:1.6}' +
+			'a.fwupdate-support-btn:hover,a.fwupdate-support-btn:focus{' +
+			'background:#f0cd00;color:#000;text-decoration:none}'));
+	}
+
+	return E('div', { 'class': 'cbi-map-descr fwupdate-support' }, [
+		E('span', { 'class': 'fwupdate-support-text' }, _('☕ Enjoying this build?')),
+		E('a', { 'class': 'fwupdate-support-btn', 'href': url, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
 	]);
 }
 

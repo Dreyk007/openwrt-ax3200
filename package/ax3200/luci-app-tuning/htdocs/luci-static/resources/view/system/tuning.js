@@ -153,6 +153,27 @@ function cpuBusy(prev, cur) {
 	return total > 0 ? Math.round(100 * (total - idle) / total) : null;
 }
 
+/* the support line with the same button as the update page of luci-app-fwupdate (its own copy of
+ * the style, as this page does not depend on that package) */
+function supportLine(url) {
+	if (!document.getElementById('tuning-support-style')) {
+		document.head.appendChild(E('style', { 'id': 'tuning-support-style', 'type': 'text/css' },
+			'.tuning-support{display:flex;flex-wrap:wrap;align-items:center;gap:.4em .8em}' +
+			'.tuning-support-text{font-weight:600;font-size:1.08em}' +
+			'a.tuning-support-btn,a.tuning-support-btn:link,a.tuning-support-btn:visited{' +
+			'display:inline-block;padding:.2em .7em;border-radius:5px;background:#ffdd00;color:#000;' +
+			'font-size:.85em;font-weight:700;letter-spacing:.03em;text-transform:uppercase;' +
+			'text-decoration:none;line-height:1.6}' +
+			'a.tuning-support-btn:hover,a.tuning-support-btn:focus{' +
+			'background:#f0cd00;color:#000;text-decoration:none}'));
+	}
+
+	return E('div', { 'class': 'cbi-map-descr tuning-support' }, [
+		E('span', { 'class': 'tuning-support-text' }, _('☕ Enjoying this build?')),
+		E('a', { 'class': 'tuning-support-btn', 'href': url, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
+	]);
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([ callProfiles(), callStatus() ]);
@@ -175,10 +196,7 @@ return view.extend({
 			E('h2', _('Operating mode')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('Sets flow offloading, WED, bridger, packet steering, the CPU frequency governor and SQM together, as modes tested on this router.')),
-			this.status.support ? E('div', { 'class': 'cbi-map-descr' }, [
-				_('☕ Enjoying this build?'), ' ',
-				E('a', { 'href': this.status.support, 'target': '_blank', 'rel': 'noreferrer' }, _('Support the project'))
-			]) : '',
+			this.status.support ? supportLine(this.status.support) : '',
 			E('div', { 'id': 'tuning-reboot' }),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Current state')), E('div', { 'id': 'tuning-state' }) ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Modes')), E('div', { 'id': 'tuning-cards' }) ]),

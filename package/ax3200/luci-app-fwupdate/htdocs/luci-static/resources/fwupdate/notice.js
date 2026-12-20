@@ -83,7 +83,7 @@ function changes(st) {
 		E('div', { 'style': 'margin-top:.4em' }, st.releases.map(function(r) {
 			return E('div', {}, [
 				(st.releases.length > 1) ? E('p', { 'style': 'margin:.4em 0 .1em' }, E('strong', r.tag)) : '',
-				E('ul', { 'style': 'margin:0 0 0 1.4em; list-style:disc' }, r.changes.map(function(c) {
+				E('ul', { 'style': common.LIST_STYLE }, r.changes.map(function(c) {
 					return E('li', c.subject);
 				}))
 			]);
@@ -93,7 +93,8 @@ function changes(st) {
 
 /*
  * Footstrap draws every button in a notification plain; give the button of the notice the look
- * of the theme's action buttons, taken from one drawn outside of it.
+ * of the theme's action buttons, taken from one drawn outside of it. Bootstrap sets the action
+ * button's background as a gradient image, so copy the background image too.
  */
 function actionStyle() {
 	if (document.getElementById('fwupdate-notice-style'))
@@ -101,8 +102,8 @@ function actionStyle() {
 	const probe = E('button', { 'class': 'btn cbi-button cbi-button-action', 'style': 'position:absolute; visibility:hidden' });
 	(document.querySelector('#maincontent') || document.body).appendChild(probe);
 	const c = getComputedStyle(probe);
-	const css = '#fwupdate-notice .cbi-button-action { background:%s; color:%s; border-color:%s; text-decoration:none }'
-		.format(c.backgroundColor, c.color, c.borderColor) +
+	const css = '#fwupdate-notice .cbi-button-action { background:%s; background-image:%s; color:%s; border-color:%s; text-decoration:none }'
+		.format(c.backgroundColor, c.backgroundImage, c.color, c.borderColor) +
 		' #fwupdate-notice .cbi-button-action:hover { filter:brightness(1.12) }';
 	probe.parentNode.removeChild(probe);
 	document.head.appendChild(E('style', { 'id': 'fwupdate-notice-style' }, css));

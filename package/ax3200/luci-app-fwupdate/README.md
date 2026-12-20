@@ -19,7 +19,7 @@ Eight options, shown under this package in `menuconfig`:
 | `CONFIG_FWUPDATE_ID` | the id in the release tag `vX.Y.Z-<id>-rN` and in the release file; letters, digits and `_` — **required** | `ax3200` |
 | `CONFIG_FWUPDATE_PROTECTED` | space-separated packages of the build that *Keep my packages* never removes | `luci-app-tuning` |
 | `CONFIG_FWUPDATE_PACKAGES` | *Keep my packages* (default on) | `y` |
-| `CONFIG_FWUPDATE_SUPPORT_URL` | the project's support page, shown as one line on the update page until a `release.json` names another one; empty: no line | `https://dreyk007.github.io/support/` |
+| `CONFIG_FWUPDATE_SUPPORT_URL` | the project's support page, shown under the update page description with the yellow *Support the project* button until a `release.json` names another one; empty: no line | `https://dreyk007.github.io/support/` |
 | `CONFIG_FWUPDATE_SELF_UPDATE` | the router takes the signed updater package of a new release (default on) | `y` |
 | `CONFIG_FWUPDATE_CACHE` | the verified updater package is kept across reboots (default on, needs `SELF_UPDATE`) | `y` |
 | `CONFIG_FWUPDATE_PUBKEYS` | at most two public keys that may sign an updater package, separated by spaces, each the base64 line of a `usign -G` `.pub` file; empty: no package is accepted | `RWQ9…` |
@@ -391,10 +391,13 @@ A failed check keeps the old `support`, like the other kept keys. The plugin's `
 with `status.json`'s `support` when the key is there, the empty string included; otherwise
 `build.json`'s `support`; otherwise `""`. While the module is off there is no `status.json`, so it
 is the build's value. The update page shows the line under its description when it is not empty:
-"☕ Enjoying this build? Support the project" (in the language of LuCI). The *Operating mode*
-page of `luci-app-tuning` reads `/tmp/fwupdate/status.json` and then
-`/usr/share/fwupdate/build.json` itself (validating the value the same way) and shows the same
-line without depending on this package.
+"☕ Enjoying this build?" followed by the button "Support the project" (in the language of
+LuCI): the yellow of the README's support badge (`#ffdd00`, black bold capitals), drawn with CSS
+only, no image and no web font. The line is drawn again when the link in the status changes, so
+a link that a check finds replaces the old one without a reload. The *Operating mode* page of
+`luci-app-tuning` reads `/tmp/fwupdate/status.json` and then `/usr/share/fwupdate/build.json`
+itself (validating the value the same way) and shows the same line and button, with its own copy
+of the style, without depending on this package.
 
 ## The off switch
 
@@ -456,9 +459,11 @@ to the browser console (`fwupdate: using the built-in page: …` / `… built-in
 …`) and run the built-in code from the start. When the package code runs, the console notes
 which code ran (`fwupdate: page from updater package <tag>`).
 
-The line under *Installed firmware* on the page shows `Updater: from r99` / «Апдейтер: из r99»
-when a package with that release number is active, or `Updater: built-in` / «Апдейтер:
-встроенный»; it is not shown without the feature, and not while the module is off.
+The update page shows no row about the updater code. `fwupdate updater status` prints which
+package is active (tag, source and time); the plugin's `status` carries `updater: {active,
+image, error, bad}`, and the log records each take, refusal and fallback (`updater <tag> active`,
+`updater <tag> refused: <code>`, `updater <tag> failed in <command>: exit <code>`;
+`logread -e fwupdate`).
 
 ## Files
 

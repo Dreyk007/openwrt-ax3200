@@ -191,7 +191,7 @@ msgid "Slightly lower latency when the network is quiet: the CPU stays at its ma
 msgstr "Чуть ниже задержка, когда сеть не нагружена: CPU всё время работает на максимальной частоте (регулятор performance)."
 
 msgid "Support the project"
-msgstr "Поддержите проект"
+msgstr "Поддержать проект"
 
 msgid "The CPU stays at its maximum clock (performance governor): the router runs about 2 °C warmer."
 msgstr "CPU всё время работает на максимальной частоте (регулятор performance): роутер теплее примерно на 2 °C."

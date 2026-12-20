@@ -224,7 +224,7 @@ msgid "Some of your packages could not be installed."
 msgstr "Часть ваших пакетов установить не удалось."
 
 msgid "Support the project"
-msgstr "Поддержите проект"
+msgstr "Поддержать проект"
 
 msgid "System → Backup / Flash Firmware"
 msgstr "Система → Восстановление / Обновление"
@@ -334,9 +334,6 @@ msgstr "Обновить сейчас"
 msgid "Update to %s"
 msgstr "Обновление до %s"
 
-msgid "Updater"
-msgstr "Апдейтер"
-
 msgid "Updates"
 msgstr "Обновления"
 
@@ -350,7 +347,7 @@ msgid "Without the settings the router starts as after a reset: address 192.168.
 msgstr "Без настроек роутер запустится как после сброса: адрес 192.168.1.1, без пароля, пароль Wi-Fi 12345678."
 
 msgid "You cancelled installing your packages."
-msgstr "Вы отменили установку своих пакетов."
+msgstr "Вы отменили установку ваших пакетов."
 
 msgid "You chose to skip this release: the Overview page does not show it."
 msgstr "Вы пропустили эту версию: страница «Обзор» её не показывает."
@@ -376,9 +373,6 @@ msgstr "После обновления ваши пакеты установит
 msgid "Your packages could not be installed."
 msgstr "Ваши пакеты установить не удалось."
 
-msgid "built-in"
-msgstr "встроенный"
-
 msgid "checking…"
 msgstr "идёт проверка…"
 
@@ -393,9 +387,6 @@ msgstr "не удалось удалить"
 
 msgid "failed: %s"
 msgstr "ошибка: %s"
-
-msgid "from %s"
-msgstr "из %s"
 
 msgid "kept, because not every package could be installed"
 msgstr "оставлен, потому что установить удалось не все пакеты"

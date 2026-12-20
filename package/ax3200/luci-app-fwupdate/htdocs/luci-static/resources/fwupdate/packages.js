@@ -194,7 +194,7 @@ function render(v) {
 		if (messages.length)
 			items.push(E('details', {}, [
 				E('summary', { 'style': 'cursor:pointer' }, _('Details')),
-				E('pre', { 'style': 'white-space:pre-wrap' }, messages.map(function(f) { return f.name + ':\n' + f.message; }).join('\n\n'))
+				E('pre', { 'style': 'white-space:pre-wrap; overflow-wrap:anywhere' }, messages.map(function(f) { return f.name + ':\n' + f.message; }).join('\n\n'))
 			]));
 	}
 	if (common.rebootPending(v.data))
@@ -202,7 +202,7 @@ function render(v) {
 	else if (pk.reboot && (pk.state == 'done' || pk.state == 'partial'))
 		items.push(E('p', _('The router restarted after installing the packages.')));
 	if (pk.error && pk.state != 'running')
-		items.push(E('details', {}, [ E('summary', { 'style': 'cursor:pointer' }, _('Details')), E('pre', { 'style': 'white-space:pre-wrap' }, pk.error) ]));
+		items.push(E('details', {}, [ E('summary', { 'style': 'cursor:pointer' }, _('Details')), E('pre', { 'style': 'white-space:pre-wrap; overflow-wrap:anywhere' }, pk.error) ]));
 
 	if (buttons.length)
 		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em; margin:1em 0' }, buttons));

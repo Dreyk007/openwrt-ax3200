@@ -43,8 +43,8 @@ config FWUPDATE_SUPPORT_URL
 	string "Support link"
 	default ""
 	help
-	  The project's support page, shown as one line on the update page until a
-	  release.json names another one. Empty: no line.
+	  The project's support page, shown as a line with a button on the update page
+	  until a release.json names another one. Empty: no line.
 
 config FWUPDATE_SELF_UPDATE
 	bool "Updater takes the signed package of new releases"
