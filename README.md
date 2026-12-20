@@ -255,7 +255,7 @@ The files of every change are listed in [UPGRADING.md](UPGRADING.md#12-this-buil
   * mbedtls (TLS for LuCI over HTTPS, DNS over HTTPS (DoH), `apk`, `wpad` and `curl`): the security fixes of version 3.6.8;
   * zlib: update to 1.3.2 with its hardening fixes;
   * uhttpd: the default self-signed certificate of LuCI over HTTPS now uses the stronger P-384 curve, and the random part of its name is no longer garbled;
-  * SSH (dropbear): update to 2026.95 with security fixes; ECDSA keys work by default and new ECDSA keys use P-384. **Key login for root now fails when `/etc/dropbear/authorized_keys` is writable by group or others** (before, such a file was accepted): if a key login to root stops working after the update, run `chmod 600 /etc/dropbear/authorized_keys` on the router;
+  * SSH (dropbear): update to 2026.95 with security fixes; ECDSA keys work by default and new ECDSA keys use P-384;
   * busybox: `tar` no longer creates hard links outside the target directory and hides control characters in file names (`tar t`, `tar -v`); the DHCP client no longer crashes on a malformed reply; fixes in `nslookup` and `awk` (CVE-2026-26157, CVE-2026-26158, CVE-2025-46394, CVE-2026-88833, CVE-2026-108119);
   * OpenSSL (used by the web terminal and `dig`): update to 3.5.10 with its security fixes;
   * procd: services can no longer escape their sandbox through hotplug;
