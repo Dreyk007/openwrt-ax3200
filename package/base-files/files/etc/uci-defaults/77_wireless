@@ -6,6 +6,12 @@
 radio_en=%ENABLE%
 [ "$radio_en" != "y" ] && exit 0
 
+# Settings kept over the flash: leave the user's Wi-Fi as it is, also when it is off. Preinit has
+# unpacked the archive; /etc/init.d/done deletes it at the end of this boot.
+if [ -f /sysupgrade.tgz ] || [ -f /tmp/sysupgrade.tar ]; then
+	exit 0
+fi
+
 [ -x /sbin/wifi ] && /sbin/wifi config
 [ ! -e /etc/config/wireless ] && exit 0
 

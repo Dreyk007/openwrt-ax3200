@@ -66,8 +66,12 @@ documents do not cover.
   `sha256sums` stay the same after a QEMU build.
 - ARM `virt` numbers virtio-MMIO cards in reverse order of the QEMU command line: the bench adds
   the WAN card first, so `eth0` is LAN as `board.d/99-default_network` expects. `mac80211_hwsim`
-  radios come up as 6 GHz radios: the bench sets the AX3200 bands and runs `77_wireless` again;
-  hwsim rejects the antenna and distance settings (`-95` in the log), not a fault of the image.
+  radios come up as 6 GHz radios: the bench sets the AX3200 bands, resets both networks to the
+  untouched `wifi config` state (`OpenWrt`, `none`, empty key, disabled) and runs `77_wireless`
+  again; the group also checks that kept user networks (open, OWE, WPA-Enterprise, a `wifinet`
+  without `default_radio` on an off radio, and untouched networks while `/sysupgrade.tgz` exists)
+  stay identical, and the update group compares `wireless` across its kept-settings flash; hwsim
+  rejects the antenna and distance settings (`-95` in the log), not a fault of the image.
 - Options: `tests/qemu/bench.sh --help`. What a group checks: the comment that opens its section
   in `bench.sh` and the comment of each check. Results and the serial console go to
   `tmp/qemu-bench/`. A full `--prev-image` run takes about 44 minutes with `--jobs 2`.

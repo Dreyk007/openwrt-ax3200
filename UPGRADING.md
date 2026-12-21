@@ -123,7 +123,7 @@ Each row says what a file is for, what to look for in a conflict, and when to dr
 | `package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh` | Cherry-pick (`-x`) of main's `56d466a75d`: `setup_phy()` uses `config.country_code` for `iw reg set`, so the configured country applies before `hostapd.uc` reads the radio's channel flags |
 | `package/kernel/linux/modules/netsupport.mk` | `kmod-l2tp` and `kmod-pppol2tp` without `AUTOLOAD`: `l2tp_ppp`/`l2tp_core` load on demand via `net-pf-24-proto-1` when `xl2tpd` opens a PPPoL2TP socket |
 | `package/base-files/Makefile` | `CONFIG_PACKAGE_MAC80211_*` in `PKG_CONFIG_DEPENDS` (on top of the remittor patch) |
-| `package/base-files/files/etc/uci-defaults/77_wireless` | Band-aware radio defaults (file added by the remittor patch) |
+| `package/base-files/files/etc/uci-defaults/77_wireless` | Band-aware radio defaults (file added by the remittor patch), only for the untouched network of `wifi config` (from Deci8BelioS/openwrt-ax3200 `4fdbd72156`) and only without kept settings: the script exits while `/sysupgrade.tgz` is there, which `/etc/init.d/done` deletes after `uci-defaults` have run |
 | `package/base-files/files/bin/config_generate` | `system.ntp.enable_server='1'` |
 | `.gitignore` | `/files` removed, so that the rootfs overlay is tracked |
 | `.github/ISSUE_TEMPLATE/bug-report.yml`, `.github/ISSUE_TEMPLATE/config.yml` | Short issue form for this build instead of OpenWrt's: description, release (from `/etc/ax3200_release`), model, how it was installed, steps, additional info; the device's wiki page instead of OpenWrt's feature request forum; label `bug` only |

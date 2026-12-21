@@ -1099,13 +1099,111 @@ wifi_acs_presets() {
        uci -q get wireless.radio1.hostapd_options | grep -q min_tx_power=15
        test "$(uci -q get ax3200.defaults.acs)" = 1'
 }
+wifi_kept_unchanged() { # <case name> [archive]: guest commands on stdin set up the user's config
+    local name="$1" archive="${2:-}"
+    {
+        printf '%s\n' 'rm -f /sysupgrade.tgz /tmp/sysupgrade.tar'
+        printf '%s\n' 'cp /tmp/wifi-defaults.conf /etc/config/wireless'
+        cat
+        printf '%s\n' 'uci commit wireless'
+        [ "$archive" = archive ] && printf '%s\n' ': > /sysupgrade.tgz'
+    } | r 'sh -s' >/dev/null || return 1
+    r 'uci export wireless' > "$W/wifi-before.txt" || return 1
+    if ! r 'sh /rom/etc/uci-defaults/77_wireless' >/dev/null; then
+        echo "77_wireless exited with an error ($name)"
+        r 'rm -f /sysupgrade.tgz /tmp/sysupgrade.tar' >/dev/null 2>&1 || true
+        return 1
+    fi
+    r 'uci export wireless' > "$W/wifi-after.txt" || return 1
+    r 'rm -f /sysupgrade.tgz /tmp/sysupgrade.tar' >/dev/null 2>&1 || true
+    if ! cmp -s "$W/wifi-before.txt" "$W/wifi-after.txt"; then
+        echo "77_wireless changed the kept Wi-Fi settings ($name):"
+        diff -u "$W/wifi-before.txt" "$W/wifi-after.txt" | head -n 20
+        return 1
+    fi
+}
+wifi_kept_open() {
+    wifi_kept_unchanged open <<'EOS'
+uci set wireless.radio0.channel=6
+uci set wireless.radio0.htmode=HT40
+uci set wireless.radio0.country=US
+uci set wireless.default_radio0.ssid=user-open
+uci set wireless.default_radio0.encryption=none
+uci set wireless.default_radio0.key=
+uci set wireless.default_radio0.disabled=0
+EOS
+}
+wifi_kept_owe() {
+    wifi_kept_unchanged owe <<'EOS'
+uci set wireless.radio0.channel=6
+uci set wireless.radio0.country=US
+uci set wireless.default_radio0.ssid=user-owe
+uci set wireless.default_radio0.encryption=owe
+uci set wireless.default_radio0.key=
+uci set wireless.default_radio0.disabled=0
+EOS
+}
+wifi_kept_enterprise() {
+    wifi_kept_unchanged enterprise <<'EOS'
+uci set wireless.radio0.channel=6
+uci set wireless.radio0.country=US
+uci set wireless.default_radio0.ssid=user-enterprise
+uci set wireless.default_radio0.encryption=wpa2
+uci set wireless.default_radio0.key=
+uci set wireless.default_radio0.auth_server=192.0.2.10
+uci set wireless.default_radio0.auth_port=1812
+uci set wireless.default_radio0.auth_secret=bench-secret
+uci set wireless.default_radio0.disabled=0
+EOS
+}
+wifi_kept_wifinet() {
+    wifi_kept_unchanged wifinet <<'EOS'
+uci -q delete wireless.default_radio0
+uci set wireless.wifinet0=wifi-iface
+uci set wireless.wifinet0.device=radio0
+uci set wireless.wifinet0.network=lan
+uci set wireless.wifinet0.mode=ap
+uci set wireless.wifinet0.ssid=user-wifinet
+uci set wireless.wifinet0.encryption=psk2
+uci set wireless.wifinet0.key=userpass123
+uci set wireless.wifinet0.disabled=0
+uci set wireless.radio0.disabled=1
+uci set wireless.radio0.channel=6
+uci set wireless.radio0.country=US
+EOS
+}
+wifi_kept_archive() {
+    wifi_kept_unchanged archive archive <<'EOS'
+uci set wireless.default_radio0.ssid=OpenWrt
+uci set wireless.default_radio0.encryption=none
+uci set wireless.default_radio0.key=
+uci set wireless.default_radio0.disabled=1
+uci set wireless.default_radio1.ssid=OpenWrt
+uci set wireless.default_radio1.encryption=none
+uci set wireless.default_radio1.key=
+uci set wireless.default_radio1.disabled=1
+EOS
+}
+# --- Wi-Fi defaults with mac80211_hwsim: the stock OpenWrt networks get the AX3200 defaults;
+# kept user configurations (open, OWE, WPA-Enterprise, a wifinet without default_radio on an off
+# radio) and the untouched networks while an empty /sysupgrade.tgz is present stay identical.
 test_wifi_group() {
     group_start
     section "Wi-Fi defaults with mac80211_hwsim"
-    r 'uci set wireless.radio0.log_level=0; uci set wireless.radio1.log_level=0
+    # Give both networks the state that "wifi config" creates, so the fixed 77_wireless sets
+    # them up again.
+    r 'rm -f /sysupgrade.tgz /tmp/sysupgrade.tar
+       uci set wireless.radio0.log_level=0; uci set wireless.radio1.log_level=0
        uci set wireless.radio0.band=2g; uci set wireless.radio0.channel=1; uci set wireless.radio0.htmode=HT20
        uci set wireless.radio1.band=5g; uci set wireless.radio1.channel=36; uci set wireless.radio1.htmode=HE80
-       uci -q delete wireless.default_radio0.key; uci -q delete wireless.default_radio1.key
+       uci set wireless.default_radio0.ssid=OpenWrt
+       uci set wireless.default_radio0.encryption=none
+       uci set wireless.default_radio0.key=
+       uci set wireless.default_radio0.disabled=1
+       uci set wireless.default_radio1.ssid=OpenWrt
+       uci set wireless.default_radio1.encryption=none
+       uci set wireless.default_radio1.key=
+       uci set wireless.default_radio1.disabled=1
        uci commit wireless; sh /rom/etc/uci-defaults/77_wireless' >/dev/null
     check "77_wireless supplies the AX3200 2.4/5 GHz bands, channel, mode, country, SSID and encryption" wifi_config_valid
     # The first boot saw 6 GHz radios, so the ACS presets of 99-custom-settings matched no band
@@ -1113,6 +1211,15 @@ test_wifi_group() {
     # its other once-per-configuration blocks keep their own markers and stay as they are.
     r 'uci -q delete ax3200.defaults.acs; uci commit ax3200; sh /rom/etc/uci-defaults/99-custom-settings' >/dev/null
     check "99-custom-settings ACS presets for the 2.4 and 5 GHz radios" wifi_acs_presets
+    r 'cp /etc/config/wireless /tmp/wifi-defaults.conf' >/dev/null
+    check "an open user network keeps its name, channel, width, country and encryption without an archive" wifi_kept_open
+    check "an OWE user network keeps its settings without an archive" wifi_kept_owe
+    check "a WPA-Enterprise user network keeps its settings without an archive" wifi_kept_enterprise
+    check "a wifinet without default_radio stays as it is on a radio that is off" wifi_kept_wifinet
+    check "an untouched OpenWrt network stays off and identical while /sysupgrade.tgz exists" wifi_kept_archive
+    r 'rm -f /sysupgrade.tgz /tmp/sysupgrade.tar
+       cp /tmp/wifi-defaults.conf /etc/config/wireless
+       rm -f /tmp/wifi-defaults.conf' >/dev/null
     r 'wifi reload >/tmp/qemu-bench-wifi-reload.log 2>&1 &' >/dev/null
     wait_for 90 wifi_aps_ready || true
     check "hostapd starts APs on both hwsim radios (2.4 GHz WPA2, 5 GHz SAE-mixed)" wifi_aps_ready
@@ -1751,6 +1858,9 @@ test_doh_group() {
 # repositories run on the internet host of the WAN namespace: the router plays the previous
 # release r98, the server offers this image as r99. The flash keeps the settings; after it the
 # router installs the user's packages again from the served repository and restarts once more.
+# One radio has an open user network with its own channel, the other the untouched, off OpenWrt
+# network; wireless is compared across the flash with the other settings, and on the downgrade
+# group's return from r16 (old 77_wireless) against what r16 left.
 # Before the flash the group checks the updater's error answers: an untrusted certificate, an
 # https -> http redirect, an HTTP 404, a port with nothing on it and an image that stalls.
 # The group needs the doh group's CA and servers for the leak capture of the flash: run it after.
@@ -1778,6 +1888,12 @@ except Exception:
 if not eval("(" + sys.argv[1] + ")"):
     print(json.dumps(s)[:600])
     sys.exit(1)' "$2"
+}
+
+fwu_uci_export() { # [wireless]: the settings compared across a flash
+    local configs='network system watchcat https-dns-proxy ax3200'
+    [ "${1:-}" = wireless ] && configs="$configs wireless"
+    r "for c in $configs; do uci export \"\$c\"; done"
 }
 
 fwu_release() { # <tag> <out> [support-url] [updater-package]: the release.json the workflow script would publish
@@ -2050,8 +2166,28 @@ fwu_user_settings() { # the user's settings of step 5, and the snapshot to compa
            uci delete "https-dns-proxy.$s"
        done
        for c in network system watchcat https-dns-proxy; do uci commit "$c"; done
+       uci set wireless.radio0.band=2g
+       uci set wireless.radio0.channel=6
+       uci set wireless.radio0.htmode=HT20
+       uci set wireless.radio0.country=PA
+       uci set wireless.radio0.disabled=0
+       uci set wireless.default_radio0.ssid=qemu-bench-open
+       uci set wireless.default_radio0.encryption=none
+       uci -q delete wireless.default_radio0.key
+       uci set wireless.default_radio0.disabled=0
+       uci set wireless.radio1.band=5g
+       uci set wireless.radio1.channel=36
+       uci set wireless.radio1.htmode=HE80
+       uci set wireless.radio1.country=PA
+       uci set wireless.radio1.disabled=1
+       uci set wireless.default_radio1.ssid=OpenWrt
+       uci set wireless.default_radio1.encryption=none
+       uci set wireless.default_radio1.key=
+       uci set wireless.default_radio1.disabled=1
+       uci commit wireless
        /etc/init.d/https-dns-proxy restart' >/dev/null || return 1
-    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/fwu-uci-before.txt"
+    fwu_uci_export wireless > "$W/fwu-uci-before.txt" || return 1
+    fwu_uci_export > "$W/fwu-uci-before-base.txt"
 }
 
 t_fwu_check() {
@@ -2470,7 +2606,7 @@ t_fwu_after() {
         { echo "/etc/ax3200_release does not say $FWU_TAG: $(r cat /etc/ax3200_release)"; return 1; }
     [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] ||
         { echo "the first-boot scripts did not finish: $(r 'ls /etc/uci-defaults')"; return 1; }
-    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/fwu-uci-after.txt" || return 1
+    fwu_uci_export wireless > "$W/fwu-uci-after.txt" || return 1
     cmp -s "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" ||
         { echo "the settings changed across the flash:"; diff -u "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" | head -n 20; return 1; }
     fwu_json /etc/fwupdate/restore.json "(s['state'] in ('pending', 'waiting')) and s['target'] == '$FWU_TAG'" ||
@@ -4274,10 +4410,10 @@ t_dg_first_boot() {
     fi
     grep -Ei 'fwupdate-packages|luci\.fwupdate|\bfwupdate\b|\buci\b|\brpcd\b' "$W/dg-logread.txt" |
         head -n 40 > "$W/dg-loglines.txt" || true
-    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/dg-uci-after.txt" 2>/dev/null ||
+    fwu_uci_export > "$W/dg-uci-after.txt" 2>/dev/null ||
         { echo "the uci export failed"; return 1; }
-    cmp -s "$W/fwu-uci-before.txt" "$W/dg-uci-after.txt" ||
-        { echo "the settings changed across the downgrade:"; diff -u "$W/fwu-uci-before.txt" "$W/dg-uci-after.txt" | head -n 20; return 1; }
+    cmp -s "$W/fwu-uci-before-base.txt" "$W/dg-uci-after.txt" ||
+        { echo "the settings changed across the downgrade:"; diff -u "$W/fwu-uci-before-base.txt" "$W/dg-uci-after.txt" | head -n 20; return 1; }
 }
 
 t_dg_updater() {
@@ -4392,6 +4528,13 @@ test_downgrade_group() {
         info "restore.json as left by the $DG_TAG boot: (absent)"
     fi
     check "$DG_TAG's first boot on the kept settings: the defaults ran, no fwupdate/uci/rpcd errors, the same settings" t_dg_first_boot
+    # r16's old 77_wireless changes open networks and untouched ones on its first boot. The
+    # return to this image must keep the wireless r16 left, while the other settings stay as
+    # before; compare only the return against that state.
+    if ! fwu_uci_export wireless > "$W/fwu-uci-before.txt"; then
+        result "FAIL  the snapshot of the settings $DG_TAG left for the return"
+        FAILS=$((FAILS + 1)); fwu_stop; group_done Downgrade; return
+    fi
     if [ -f "$W/dg-loglines.txt" ]; then while IFS= read -r line; do info "$DG_TAG logread: $line"; done < "$W/dg-loglines.txt"; fi
     check "$DG_TAG on the settings of the module off: no daemon, no cron or hotplug trigger and no request to the release server for 90 seconds after the boot" t_dg_module_quiet
     check "$DG_TAG's fwupdate-packages and luci.fwupdate answer on $FWU_TAG's files, no restore starts" t_dg_updater
