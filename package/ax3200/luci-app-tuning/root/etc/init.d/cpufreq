@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # Apply the CPU frequency governor and the schedutil rate limit from /etc/config/cpufreq
-# (LuCI: System -> Operating mode, or "tuning")
+# (LuCI: AX3200 / Redmi AX6S -> Operating mode, or "tuning")
 
 START=15
 USE_PROCD=1

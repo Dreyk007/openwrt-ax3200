@@ -1,7 +1,8 @@
 #!/usr/bin/env ucode
-// Operating modes of the Xiaomi AX3200 / Redmi AX6S build: LuCI -> System -> Operating mode and the
-// "tuning" command. A mode sets flow offloading, WED, bridger, packet steering, the CPU frequency
-// governor and SQM together; the measurements behind them are in RESEARCH.md (sections 9, 11-13).
+// Operating modes of the Xiaomi AX3200 / Redmi AX6S build: LuCI -> AX3200 / Redmi AX6S ->
+// Operating mode and the "tuning" command. A mode sets flow offloading, WED, bridger, packet
+// steering, the CPU frequency governor and SQM together; the measurements behind them are in
+// RESEARCH.md (sections 9, 11-13).
 
 'use strict';
 

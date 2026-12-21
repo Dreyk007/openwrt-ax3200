@@ -1,10 +1,27 @@
 {
-	"admin/system/tuning": {
+	"admin/ax3200": {
+		"title": "AX3200 / Redmi AX6S",
+		"order": 30,
+		"action": {
+			"type": "firstchild",
+			"recurse": true
+		}
+	},
+	"admin/ax3200/tuning": {
 		"title": "Operating mode",
-		"order": 47,
+		"order": 10,
 		"action": {
 			"type": "view",
 			"path": "system/tuning"
+		},
+		"depends": {
+			"acl": [ "luci-app-tuning" ]
+		}
+	},
+	"admin/system/tuning": {
+		"action": {
+			"type": "alias",
+			"path": "admin/ax3200/tuning"
 		},
 		"depends": {
 			"acl": [ "luci-app-tuning" ]

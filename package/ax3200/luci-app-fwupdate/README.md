@@ -1,7 +1,7 @@
 # luci-app-fwupdate — firmware updates for an OpenWrt build
 
 Checks the GitHub releases of a firmware build, shows a notice on the LuCI Overview page and
-installs a new release from the update page (*System → Build updates*), with the settings kept
+installs a new release from the update page (*AX3200 / Redmi AX6S → Build updates*), with the settings kept
 and, if wanted, the user's packages installed again after the update. The updater also updates
 itself: a small core stays in the image, and the updater code comes as a signed package with
 every release.
@@ -443,8 +443,10 @@ turned off and exits 2.
 
 ## Loaders and translations
 
-The menu opens `view/system/fwupdate.js` and the Overview loads `view/status/include/05_fwupdate.js`;
-both are loaders in the core. A loader asks the plugin's `source {path}` for the active
+The top-level LuCI menu *AX3200 / Redmi AX6S* contains *Build updates*
+(`admin/ax3200/fwupdate`); `admin/system/fwupdate` remains a hidden alias, so old bookmarks and
+links of older code work. The Overview loads `view/status/include/05_fwupdate.js`; both pages
+are loaders in the core. A loader asks the plugin's `source {path}` for the active
 package's `htdocs/fwupdate/page.js` or `htdocs/fwupdate/notice.js`, compiles it the way
 `luci.js` does — fetching its leading `require` lines first and evaluating the source as
 `(function(window, document, L, <aliases>) { <source> })` — and runs the module on itself. A

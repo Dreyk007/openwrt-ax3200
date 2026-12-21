@@ -19,6 +19,9 @@ msgstr ""
 msgid "A wired gaming PC gains nothing from this mode."
 msgstr ""
 
+msgid "AX3200 / Redmi AX6S"
+msgstr ""
+
 msgid "Active mode"
 msgstr ""
 

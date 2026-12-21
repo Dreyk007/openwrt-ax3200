@@ -28,7 +28,7 @@ The goal of the build is **line-rate 1 Gbps wired and Wi-Fi 6 throughput, low la
 ## Highlights
 * **Line-rate routing with almost no CPU load:** hardware NAT (PPE) and Wi-Fi offloading (WED) are enabled by default, and kernel fixes keep the per-client traffic statistics and the interface graphs correct with them ([section 2](#2-hardware-nat-and-wi-fi-6-acceleration-hfo--wed)). SQM (CAKE) is pre-installed for slower links with bufferbloat ([SQM or hardware offloading?](#sqm-or-hardware-offloading)).
 * **Measured for PC VR streaming:** a wired PC reaches a 2×2 HE160 client at 1.25–1.35 Gbit/s, and a 200 Mbit/s VR-like stream gets a 1.7 ms median ping ([Wi-Fi 160 MHz and VR](#wi-fi-at-160-mhz-he160-and-vr-streaming)).
-* **Operating modes in LuCI:** one page, *System → Operating mode*, switches between setups measured on this router: balanced (default), maximum wired → Wi-Fi throughput with `bridger`, low latency for VR and gaming over Wi-Fi, and SQM for slow links ([Operating modes](#operating-modes)).
+* **Operating modes in LuCI:** one page, *AX3200 / Redmi AX6S → Operating mode*, switches between setups measured on this router: balanced (default), maximum wired → Wi-Fi throughput with `bridger`, low latency for VR and gaming over Wi-Fi, and SQM for slow links ([Operating modes](#operating-modes)).
 * **More stable Wi-Fi:** 46 Wi-Fi driver fixes and 3 hostapd fixes improve stability, security, performance and signal reception. Both radios have defaults tuned for this router, and 160 MHz on 5 GHz is optional ([section 4](#4-wi-fi-defaults-77_wireless), [HE160](#wi-fi-at-160-mhz-he160-and-vr-streaming)).
 * **No "6 reboots → orange LED" soft-brick:** the U-Boot boot flags are checked on every boot ([section 3](#3-nvram-anti-brick-protection-6-reboots--orange-led-fix)).
 * **Official packages work:** the kernel is built like the official one, so `kmod-*` packages from the official repository install and load ([section 7](#7-official-package-repository-compatibility-vermagic--apk)).
@@ -85,7 +85,7 @@ If the exploit does not work with your stock firmware version, see the wiki for 
 <p align="center"><a href="https://dreyk007.github.io/support/"><img src="https://img.shields.io/badge/Support_the_project-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Support the project"></a></p>
 
 ### B. Upgrade from OpenWrt 24.10 / 25.12
-The settings are kept. From R15 on the router can do this by itself: *System → Build updates*; for earlier releases of this build (R6–R14), use the update command in [Firmware updates](#firmware-updates).
+The settings are kept. From R15 on the router can do this by itself: *AX3200 / Redmi AX6S → Build updates* (before R18 the page is *System → Build updates*); for earlier releases of this build (R6–R14), use the update command in [Firmware updates](#firmware-updates).
 
 1. Download `openwrt-mediatek-mt7622-xiaomi_redmi-router-ax6s-squashfs-sysupgrade.itb` from the [latest release](https://github.com/Dreyk007/openwrt-ax3200/releases/latest).
 2. In LuCI open *System → Backup / Flash Firmware*, click *Flash image...* under *Flash new firmware image*, choose the file and click *Upload*.
@@ -275,7 +275,7 @@ reboot
 
 ## Operating Modes
 
-The best acceleration settings depend on how the router is used. LuCI → *System → Operating mode* (`luci-app-tuning`, a package of this build) sets them together, as modes measured on this router ([RESEARCH.md](RESEARCH.md#13-packet-steering-mode-2-and-the-operating-modes)): the flow offloading type, WED, `bridger`, packet steering, the CPU frequency governor and SQM. Each mode lists whom it suits, its pros and cons with the measured numbers, and its warnings.
+The best acceleration settings depend on how the router is used. LuCI → *AX3200 / Redmi AX6S → Operating mode* (`luci-app-tuning`, a package of this build) sets them together, as modes measured on this router ([RESEARCH.md](RESEARCH.md#13-packet-steering-mode-2-and-the-operating-modes)): the flow offloading type, WED, `bridger`, packet steering, the CPU frequency governor and SQM. Each mode lists whom it suits, its pros and cons with the measured numbers, and its warnings.
 
 | Mode | For | Settings |
 |---|---|---|
@@ -293,7 +293,7 @@ The best acceleration settings depend on how the router is used. LuCI → *Syste
 
 ## Firmware Updates
 
-From R10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *System → Build updates* lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The interval can be changed on the same page, and build updates can be turned off completely there: the router then asks GitHub for nothing, and the firmware is updated by hand. The updater also updates itself from new releases: the updater package is signed and checked first, and the router falls back to its built-in copy if the check fails or the package fails while it runs. Turning build updates off on the page stops this too.
+From R10 on, the router looks for new releases of this build on GitHub. When a release is out, the Overview page shows a notice. LuCI → *AX3200 / Redmi AX6S → Build updates* (before R18: *System → Build updates*) lists what changed and installs the update with one button, with or without keeping the settings; before installing, the router checks that the file is complete and fits this router. Some releases cannot be installed this way, for example when the flash layout changes: the page then says why and links to the instructions. The interval can be changed on the same page, and build updates can be turned off completely there: the router then asks GitHub for nothing, and the firmware is updated by hand. The updater also updates itself from new releases: the updater package is signed and checked first, and the router falls back to its built-in copy if the check fails or the package fails while it runs. Turning build updates off on the page stops this too.
 
 This is standard OpenWrt behaviour: an update removes the packages you installed yourself. With **Keep my packages** next to the update button (on by default), the router installs them again once it is online after the update, and repeats replacements of image packages, such as `dnsmasq-full` instead of `dnsmasq`; services you had turned off stay off. Packages installed not from a repository (from a file or by an install script) have to be installed again by hand: the page lists them. After installing them, the router restarts once, so that they start as after a normal boot. An update made another way (*Backup / Flash Firmware*, `sysupgrade`) does not restore packages.
 
@@ -321,7 +321,7 @@ Attended Sysupgrade, OpenWrt's own update tool, is not part of this build. It ca
 
 **How to choose:** run a bufferbloat test (e.g. Waveform "Bufferbloat Test") over a wired connection with the default settings. If latency under load stays low (grade A/B), keep HFO. If it grows by tens or hundreds of milliseconds and your plan is below ~300 Mbit/s, switch to SQM.
 
-**Switch to SQM:** LuCI → *System → Operating mode* → **SQM (slow link)**, enter the download and upload rates (~85–95 % of the speeds measured without SQM) and click *Apply*; the router reboots. Then repeat the test. The mode switches hardware offloading to software offloading, which works with SQM on this router at the same speed and latency, and turns on CAKE on the WAN at the entered rates. Further SQM options, such as the link layer overhead of DSL, stay in LuCI → *Network → SQM QoS*.
+**Switch to SQM:** LuCI → *AX3200 / Redmi AX6S → Operating mode* → **SQM (slow link)**, enter the download and upload rates (~85–95 % of the speeds measured without SQM) and click *Apply*; the router reboots. Then repeat the test. The mode switches hardware offloading to software offloading, which works with SQM on this router at the same speed and latency, and turns on CAKE on the WAN at the entered rates. Further SQM options, such as the link layer overhead of DSL, stay in LuCI → *Network → SQM QoS*.
 
 **Back to HFO:** choose *Balanced*.
 
@@ -379,8 +379,8 @@ Measured with a 2×2 HE160 laptop as the headset about 1 m from the router (link
   * `luci-app-upnp` (`miniupnpd-nftables`), `luci-app-wol` (`etherwake`), `luci-app-wifischedule`, `luci-app-uhttpd`;
   * `luci-app-watchcat` (*Services → Watchcat*): when none of `1.1.1.1`, `8.8.8.8` and `9.9.9.9` has answered for 4 minutes, the router reconnects to the internet, and again every 4–5 minutes until they answer. This brings back, for example, a PPPoE connection that stays up but passes no traffic. The package default instead rebooted the router after 6 hours without a reply from `8.8.8.8` alone. Watchcat settings you changed yourself are kept, and with an L2TP or PPTP connection the package default stays;
   * `luci-app-ddns`: its autostart is off while no DDNS service is enabled (set up a service, then *Services → Dynamic DNS → Start DDNS*). With a LuCI fix ([openwrt/luci#9154](https://github.com/openwrt/luci/pull/9154)): without internet the DDNS status no longer leaves LuCI's Overview empty for 10 s per service;
-  * `luci-app-tuning`: operating modes (*System → Operating mode*), a package of this build in `package/ax3200/`. It replaces `luci-app-cpufreq` of earlier builds: the CPU frequency governor is set on the same page;
-  * `luci-app-fwupdate`: firmware updates (*System → Build updates*), a package of this build in `package/ax3200/`;
+  * `luci-app-tuning`: operating modes (*AX3200 / Redmi AX6S → Operating mode*), a package of this build in `package/ax3200/`. It replaces `luci-app-cpufreq` of earlier builds: the CPU frequency governor is set on the same page;
+  * `luci-app-fwupdate`: firmware updates (*AX3200 / Redmi AX6S → Build updates*), a package of this build in `package/ax3200/`;
   * `bridger`: wired → Wi-Fi traffic in hardware, off by default, enabled by the *Maximum throughput* mode ([section 2](#2-hardware-nat-and-wi-fi-6-acceleration-hfo--wed)).
 * **Monitoring and diagnostics:** `luci-app-nlbwmon` (per-client traffic accounting), `luci-app-statistics` (`collectd` graphs of CPU load and frequency, RAM, `br-lan`/`wan`, Wi-Fi, conntrack, hardware sensors and the MT7915E temperature; the `wan` graph includes offloaded traffic, see [Interface graphs with offloading](#2-hardware-nat-and-wi-fi-6-acceleration-hfo--wed)), `luci-app-ttyd` (web terminal), CLI tools `htop`, `nano`, `curl`, `iperf3`, `ethtool`, `tcpdump-mini`, `bind-dig`, `mtr-nojson` and the full `ip` command (`ip-full`, which packages such as Steer of Zapret Manager need).
 

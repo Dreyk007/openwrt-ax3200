@@ -435,7 +435,7 @@ An ordinary evening leaves no trace with either setting. WED off only helps whil
 
 Mode 2 is no worse: the differences are within the spread of single runs, and the load is shared more evenly between the cores. With SQM mode 1 is the best of the three (§9).
 
-**Decision:** packet steering mode 2 is the default except with SQM. The settings that depend on how the router is used are combined into operating modes: LuCI → *System → Operating mode* (`luci-app-tuning`) or the `tuning` command.
+**Decision:** packet steering mode 2 is the default except with SQM. The settings that depend on how the router is used are combined into operating modes: LuCI → *AX3200 / Redmi AX6S → Operating mode* (`luci-app-tuning`) or the `tuning` command.
 
 | Mode | Flow offloading | WED | bridger | Packet steering | Governor | SQM | Based on |
 |---|---|---|---|---|---|---|---|

@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI operating modes for the Xiaomi AX3200 / Redmi AX6S
 LUCI_DESCRIPTION:=Switches flow offloading, WED, bridger, packet steering, the CPU frequency \
-	governor and SQM together as tested operating modes (System -> Operating mode).
+	governor and SQM together as tested operating modes (AX3200 / Redmi AX6S -> Operating mode).
 LUCI_DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-fs
 
 PKG_LICENSE:=Apache-2.0

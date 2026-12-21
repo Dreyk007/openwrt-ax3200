@@ -1,5 +1,6 @@
 #!/bin/sh
-# Operating mode of the router from the command line, the same as LuCI -> System -> Operating mode.
+# Operating mode of the router from the command line, the same as LuCI ->
+# AX3200 / Redmi AX6S -> Operating mode.
 
 usage() {
 	cat <<EOF

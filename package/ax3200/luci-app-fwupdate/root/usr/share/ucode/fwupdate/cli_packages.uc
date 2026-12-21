@@ -1,7 +1,7 @@
 // The command code of /usr/libexec/fwupdate-packages: the packages a user added to this build,
-// installed again after an update made on the page System -> Build updates. The launcher checks
-// the switch, runs the active updater package's copy of this code when there is one, and falls
-// back to this built-in copy when the package fails.
+// installed again after an update made on the page AX3200 / Redmi AX6S -> Build updates. The
+// launcher checks the switch, runs the active updater package's copy of this code when there is
+// one, and falls back to this built-in copy when the package fails.
 // Reads and writes the state files under /etc/fwupdate through fwupdate.packages.
 
 'use strict';

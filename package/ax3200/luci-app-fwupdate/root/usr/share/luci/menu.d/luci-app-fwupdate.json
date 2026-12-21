@@ -1,10 +1,27 @@
 {
-	"admin/system/fwupdate": {
+	"admin/ax3200": {
+		"title": "AX3200 / Redmi AX6S",
+		"order": 30,
+		"action": {
+			"type": "firstchild",
+			"recurse": true
+		}
+	},
+	"admin/ax3200/fwupdate": {
 		"title": "Build updates",
-		"order": 71,
+		"order": 20,
 		"action": {
 			"type": "view",
 			"path": "system/fwupdate"
+		},
+		"depends": {
+			"acl": [ "luci-app-fwupdate" ]
+		}
+	},
+	"admin/system/fwupdate": {
+		"action": {
+			"type": "alias",
+			"path": "admin/ax3200/fwupdate"
 		},
 		"depends": {
 			"acl": [ "luci-app-fwupdate" ]

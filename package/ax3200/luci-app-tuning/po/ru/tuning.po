@@ -22,6 +22,9 @@ msgstr "Обычный дом: телефоны, ТВ, ноутбуки, игр�
 msgid "A wired gaming PC gains nothing from this mode."
 msgstr "Проводному игровому ПК этот режим ничего не даёт."
 
+msgid "AX3200 / Redmi AX6S"
+msgstr "AX3200 / Redmi AX6S"
+
 msgid "Active mode"
 msgstr "Действующий режим"
 

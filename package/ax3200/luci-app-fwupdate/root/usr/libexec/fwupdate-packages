@@ -1,8 +1,8 @@
 #!/usr/bin/ucode
 // Core launcher of *Keep my packages* (luci-app-fwupdate): the packages a user added to this
-// build, installed again after an update made on the page System -> Build updates. A sysupgrade
-// that keeps the settings drops every package installed with apk; with "Keep my packages" the
-// router installs them again as soon as it is online after the update.
+// build, installed again after an update made on the page AX3200 / Redmi AX6S -> Build
+// updates. A sysupgrade that keeps the settings drops every package installed with apk; with
+// "Keep my packages" the router installs them again as soon as it is online after the update.
 //
 //   fwupdate-packages list           print the packages added to or removed from the image
 //   fwupdate-packages save           write that list to /etc/fwupdate/packages.json
