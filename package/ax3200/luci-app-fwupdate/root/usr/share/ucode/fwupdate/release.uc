@@ -9,7 +9,7 @@
 
 import { readfile, unlink, mkdir } from 'fs';
 import { cursor } from 'uci';
-import { log, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON } from 'fwupdate.common';
+import { log, read_json, write_json, own_pid, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON } from 'fwupdate.common';
 import { installed, github, tag_key, later } from 'fwupdate.build';
 import { fetch, detail } from 'fwupdate.fetch';
 import { rollback_info } from 'fwupdate.rollback';
@@ -46,8 +46,8 @@ function valid_release(rel, prefix) {
 		type(img.size) == 'int' && img.size > 0;
 }
 
-// tmp: the file release.json is fetched to, so that a check of download() does not share it
-// with one that runs at the same time
+// tmp: the file release.json is fetched to, so that a check of download() or another
+// parallel check does not share it with one that runs at the same time
 export function check(tmp) {
 	const custom = cursor().get('fwupdate', 'settings', 'url');
 	const st = { checked: time(), installed: installed() };
@@ -58,7 +58,7 @@ export function check(tmp) {
 	const old = read_json(STATUS) || {};
 
 	mkdir(DIR);
-	const file = DIR + '/' + (tmp || 'release.new');
+	const file = DIR + '/' + (tmp || ('release.new.' + own_pid()));
 	const url = custom || (repo ? repo + '/releases/latest/download/release.json' : null);
 	const err = url ? fetch(url, file, '--connect-timeout 30 --max-time 60') : 'norepo';
 	const rel = err ? null : read_json(file);

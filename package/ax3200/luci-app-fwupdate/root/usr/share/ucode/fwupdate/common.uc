@@ -64,7 +64,14 @@ export function read_json(file) {
 	return (s == null) ? null : parse_json(s);
 };
 
+// the process id, for temporary files of two processes writing at the same time
+export function own_pid() {
+	const m = match(readfile('/proc/self/stat') || '', /^([0-9]+)/);
+	return m ? m[1] : '0';
+};
+
 export function write_json(file, data) {
-	writefile(file + '.tmp', sprintf('%J', data));
-	rename(file + '.tmp', file);
+	const tmp = file + '.tmp.' + own_pid();
+	writefile(tmp, sprintf('%J', data));
+	rename(tmp, file);
 };
