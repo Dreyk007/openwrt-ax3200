@@ -283,14 +283,18 @@ return baseclass.extend({
 
 		/* what the last check found may be outdated: no button until the check has ended */
 		if (d.checking) {
+			node.style.display = '';
 			dom.content(node, [ E('h3', _('Updates')), E('p', { 'class': 'spinning' }, _('Checking for updates…')) ]);
 			return;
 		}
 
+		/* no release found (e.g. the first check without a connection): no empty section */
 		if (!st || !st.latest) {
 			dom.content(node, null);
+			node.style.display = 'none';
 			return;
 		}
+		node.style.display = '';
 
 		const latest = st.latest;
 		const skipped = (d.settings.skip == latest.tag);

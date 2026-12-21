@@ -71,7 +71,7 @@ The updater is split in two parts:
 | | Core: only in the image | Updater code: built-in copy and package |
 |---|---|---|
 | ucode | the launchers `/usr/libexec/fwupdate` and `/usr/libexec/fwupdate-packages`; `fwupdate.onoff` (`onoff.uc`); `fwupdate.selfupdate` (`selfupdate.uc`, plain script) | `common`, `build`, `fetch`, `release`, `image`, `packages`, `cli_fwupdate`, `cli_packages` in `/usr/share/ucode/fwupdate/`; the command entries `/usr/share/fwupdate/cmd/fwupdate.uc` and `fwupdate-packages.uc` |
-| LuCI | the rpcd plugin and its ACL, `menu.d`; the loader view `view/system/fwupdate.js`, the loader include `view/status/include/05_fwupdate.js` and `fwupdate/loader.js` | `fwupdate/page.js`, `fwupdate/notice.js`, `fwupdate/common.js`, `fwupdate/packages.js` and the package's `i18n/<lang>.json` |
+| LuCI | the rpcd plugin and its ACL, `menu.d`, the preload class `preload/fwupdate.js` (the warning while a restore waits, on every LuCI page); the loader view `view/system/fwupdate.js`, the loader include `view/status/include/05_fwupdate.js` and `fwupdate/loader.js` | `fwupdate/page.js`, `fwupdate/notice.js`, `fwupdate/common.js`, `fwupdate/packages.js` and the package's `i18n/<lang>.json` |
 | other | init script, daemon, uci-defaults, keep.d, `/etc/config/fwupdate`, `build.json`, `/usr/share/fwupdate/keys/<fingerprint>` | — |
 
 `onoff.uc` is self-contained: it imports only `fs` and `uci`, so the core works without the
@@ -450,6 +450,21 @@ package's `htdocs/fwupdate/page.js` or `htdocs/fwupdate/notice.js`, compiles it 
 `(function(window, document, L, <aliases>) { <source> })` — and runs the module on itself. A
 `require fwupdate.<name>` resolves to the package's own `htdocs/fwupdate/<name>.js`; every
 other `require` goes to `L.require()`.
+
+While the restore of the packages waits for the internet, the update page, the Overview and
+every other LuCI page show one yellow warning box with one text (that the router installs the
+packages itself and restarts once, and this page will be locked), the attempts line and the *Try
+again now* and *Cancel* buttons; the Overview and the other pages put the heading *Your packages
+after the update* in the box (the update page has its section heading above it), and while an
+attempt runs (`phase: connecting`) the box shows the spinning *Checking the connection to the
+package repositories…* line. On the other pages the box comes from the LuCI preload class
+`htdocs/luci-static/resources/preload/fwupdate.js` (installed with the image's package, not part
+of the self-updated archive); it stays off the login page, reads the status at start and on
+every page change, and polls `luci.fwupdate status` every 5 s only while the restore is
+`pending`, `waiting` or `running` or the router is restarting (`rebootPending`), stopping
+otherwise. As soon as the restore runs, the modal blocks every page: the update page and the
+Overview drive it from their code, the preload class from `common.createRestoreModal(refresh)`;
+at the restart it waits and opens the update page.
 
 The page and notice code are modules that do not render by themselves (`baseclass` classes).
 The page module's `load()` and `render()` run with the loader view as `this`; the loader copies

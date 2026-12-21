@@ -234,6 +234,62 @@ function showWaitError(why, restart) {
 	]);
 }
 
+/* ---- the warning while a restore waits for the internet ---- */
+
+/* the attempts line of a waiting restore, as the update page has always shown it */
+function attemptsText(pk) {
+	return _('Attempts: %d, the last at %s.').format(pk.attempts || 0, fmtTime(pk.tried)) +
+		((pk.next && pk.phase != 'connecting') ? ' ' + _('The next one at about %s.').format(fmtClock(pk.next)) : '');
+}
+
+/* the buttons of the warning: they call the rpc and then onChange (to refresh the status) */
+function waitingButtons(onChange) {
+	const run = function(btn, fn) {
+		btn.disabled = true;
+		return Promise.resolve(fn()).then(function() {
+			return onChange ? onChange() : null;
+		}, function() {
+			btn.disabled = false;
+		});
+	};
+	return [
+		E('button', {
+			'class': 'btn cbi-button cbi-button-action',
+			'click': function(ev) { return run(ev.currentTarget, callPackagesRetry); }
+		}, _('Try again now')),
+		E('button', {
+			'class': 'btn cbi-button',
+			'click': function(ev) { return run(ev.currentTarget, callPackagesCancel); }
+		}, _('Cancel'))
+	];
+}
+
+/* the warning text: one string on every page */
+function waitingText() {
+	return _('No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click "Cancel" and install the packages later with the "Try again" button.');
+}
+
+/* the content of the warning box: the text, the connection check while an attempt runs, the
+ * attempts line and the buttons; null when the restore is not waiting for the internet */
+function waitingParts(pk, onChange) {
+	if (!pk || pk.state != 'waiting')
+		return null;
+	const items = [ E('p', {}, waitingText()) ];
+	if (pk.phase == 'connecting')
+		items.push(E('p', { 'class': 'spinning' }, _('Checking the connection to the package repositories…')));
+	if (pk.tried)
+		items.push(E('p', {}, E('strong', attemptsText(pk))));
+	items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em; margin:.8em 0 0' },
+		waitingButtons(onChange)));
+	return items;
+}
+
+/* the same as an alert box for the update page */
+function waitingBox(pk, onChange) {
+	const items = waitingParts(pk, onChange);
+	return items ? E('div', { 'class': 'alert-message warning' }, items) : null;
+}
+
 /* ---- the restore of the user's packages after an update ---- */
 
 /*
@@ -341,5 +397,6 @@ return baseclass.extend({
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
 	names, downloadError, rebootPending, feature, supportLine,
-	waitForRestart, updatePageUrl, showWaitError, restoreStep, createRestoreModal
+	waitForRestart, updatePageUrl, showWaitError, restoreStep, createRestoreModal,
+	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox
 });

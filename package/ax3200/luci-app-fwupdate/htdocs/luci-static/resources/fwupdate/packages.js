@@ -141,15 +141,14 @@ function render(v) {
 	case 'running':
 		items.push(E('p', { 'class': 'spinning' }, _('Installing your packages…')), rebootNote());
 		break;
-	case 'waiting':
-		items.push((pk.phase == 'connecting')
-			? E('p', { 'class': 'spinning' }, _('Checking the connection to the package repositories…'))
-			: E('p', _('No connection to the package repositories: the router installs your packages as soon as it is online.')), rebootNote());
-		if (pk.tried)
-			items.push(E('p', _('Attempts: %d, the last at %s.').format(pk.attempts || 0, common.fmtTime(pk.tried)) +
-				((pk.next && pk.phase != 'connecting') ? ' ' + _('The next one at about %s.').format(common.fmtClock(pk.next)) : '')));
-		buttons = [ button(_('Try again now'), common.callPackagesRetry, true), button(_('Cancel'), common.callPackagesCancel) ];
+	case 'waiting': {
+		/* no modal while the internet is missing: the warning box with the attempts and the
+		 * buttons; the modal blocks again as soon as the restore runs */
+		const box = common.waitingBox(pk, L.bind(v.pollStatus, v));
+		if (box)
+			items.push(box);
 		break;
+	}
 	case 'cancelled':
 		items.push(E('p', _('You cancelled installing your packages.')));
 		buttons = [ button(_('Try again'), common.callPackagesRetry, true), button(_('Hide'), common.callPackagesDismiss) ];

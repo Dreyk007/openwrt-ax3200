@@ -19,6 +19,9 @@ msgstr ""
 msgid "A new release of this build is available: %s."
 msgstr ""
 
+msgid "AX3200 / Redmi AX6S"
+msgstr ""
+
 msgid "After every start of the router and then at the interval below. Nothing is installed without you."
 msgstr ""
 
@@ -157,7 +160,7 @@ msgstr ""
 msgid "New releases of this build are published on GitHub. The router looks for them and can install them from this page."
 msgstr ""
 
-msgid "No connection to the package repositories: the router installs your packages as soon as it is online."
+msgid "No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click \"Cancel\" and install the packages later with the \"Try again\" button."
 msgstr ""
 
 msgid "No list of changes."

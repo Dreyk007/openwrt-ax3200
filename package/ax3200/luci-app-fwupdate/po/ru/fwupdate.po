@@ -22,6 +22,9 @@ msgstr "Вышла новая версия сборки для %s: %s."
 msgid "A new release of this build is available: %s."
 msgstr "Вышла новая версия этой сборки: %s."
 
+msgid "AX3200 / Redmi AX6S"
+msgstr "AX3200 / Redmi AX6S"
+
 msgid "After every start of the router and then at the interval below. Nothing is installed without you."
 msgstr "После каждого включения роутера и затем с интервалом ниже. Без вас ничего не устанавливается."
 
@@ -160,8 +163,8 @@ msgstr "Новая версия: %s"
 msgid "New releases of this build are published on GitHub. The router looks for them and can install them from this page."
 msgstr "Новые версии этой сборки публикуются на GitHub. Роутер сам их находит, а установить их можно на этой странице."
 
-msgid "No connection to the package repositories: the router installs your packages as soon as it is online."
-msgstr "Нет связи с репозиториями пакетов: роутер установит ваши пакеты, как только подключится к интернету."
+msgid "No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click \"Cancel\" and install the packages later with the \"Try again\" button."
+msgstr "Нет интернета: ваши пакеты пока не установлены. Как только роутер подключится к интернету, он сам их установит и один раз перезагрузится; на время установки эта страница будет заблокирована. Если вы сейчас настраиваете подключение и не хотите перезагрузки посреди работы, нажмите «Отмена» и установите пакеты позже кнопкой «Повторить»."
 
 msgid "No list of changes."
 msgstr "Список изменений не указан."
@@ -450,3 +453,4 @@ msgstr "не удалось проверить защищённое соедин
 
 msgid "☕ Enjoying this build?"
 msgstr "☕ Нравится сборка?"
+

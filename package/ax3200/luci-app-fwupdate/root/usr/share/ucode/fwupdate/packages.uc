@@ -191,18 +191,79 @@ export function boot() {
 	return 0;
 };
 
-// the error part of apk's output
-function apk_error(out) {
-	const lines = filter(split(trim(out), '\n'), length);
-	let from = (length(lines) > 6) ? length(lines) - 6 : 0;
-	for (let i = 0; i < length(lines); i++) {
-		if (match(lines[i], /ERROR/)) {
-			from = i;
-			break;
+// The repositories that failed and why, each once, one message per line, cut on whole lines:
+// apk prints a WARNING per repository ("updating and opening <url>: <reason>"), and the wget
+// it runs prints its name without a line break before its message ("wgetFailed to send
+// request: ..."), so the same reason repeats for every repository. Other apk errors (a package
+// that cannot be installed) keep their lines from the ERROR line on.
+export function apk_error(out) {
+	const repos = [], messages = [];
+	const add = function(list, s) {
+		s = trim(s || '');
+		if (length(s) && !(s in list))
+			push(list, s);
+	};
+	for (let line in split(out || '', '\n')) {
+		let m = match(line, /^WARNING: updating and opening ([^ ]+): (.*)$/);
+		if (m) {
+			add(repos, m[1]);
+			add(messages, m[2]);
+			continue;
+		}
+		m = match(line, /^wget:? ?(.+)$/);
+		if (m) {
+			add(messages, m[1]);
+			continue;
+		}
+		m = match(line, /^ERROR: (.*)$/);
+		if (m && m[1] != '' && !match(m[1], /^wget: exited with error/))
+			add(messages, m[1]);
+	}
+
+	const lines = [];
+	if (length(repos)) {
+		push(lines, 'Repositories:');
+		for (let r in repos)
+			push(lines, '  ' + r);
+		if (length(messages)) {
+			push(lines, 'Messages:');
+			for (let m in messages)
+				push(lines, '  ' + m);
 		}
 	}
-	return substr(join('\n', slice(lines, from, from + 8)), 0, 600);
-}
+	else {
+		// other apk errors: the ERROR line and what follows, each line once
+		const all = filter(split(trim(out || ''), '\n'), length);
+		let from = -1;
+		for (let i = 0; i < length(all); i++)
+			if (match(all[i], /ERROR/)) {
+				from = i;
+				break;
+			}
+		if (from < 0)
+			from = (length(all) > 6) ? length(all) - 6 : 0;
+		for (let i = from; i < length(all); i++) {
+			const l = replace(all[i], /[[:space:]]+$/, '');
+			if (length(l) && !(l in lines))
+				push(lines, l);
+		}
+	}
+
+	// whole lines, at most 600 characters
+	const res = [];
+	let n = 0;
+	for (let l in lines) {
+		if (n + length(l) + 1 > 600) {
+			if (!length(res))
+				push(res, substr(l, 0, 600));
+			push(res, '...');
+			break;
+		}
+		push(res, l);
+		n += length(l) + 1;
+	}
+	return join('\n', res);
+};
 
 function apk_reason(out) {
 	if (match(out, /no such package/))

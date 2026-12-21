@@ -2137,6 +2137,50 @@ assert dl_dones == sorted(dl_dones), 'downloaded bytes went back: %r' % dl_dones
 EOS
 }
 
+# The error text of a failed restore (the page's "Details" of a waiting restore): apk_error()
+# lists the failed repositories and each distinct message once, whole lines, at most 600
+# characters; an apk add error keeps its lines from the ERROR line on.
+t_fwu_apk_error() {
+    r 'cat > /tmp/fwu-apkerr.uc' <<'EOS' || return 1
+import { apk_error } from 'fwupdate.packages';
+print(apk_error('ERROR: wget: exited with error 4\n' +
+    'WARNING: updating and opening https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/mt7622/packages/packages.adb: unexpected end of file\n' +
+    'wgetFailed to send request: Operation not permitted\n' +
+    'ERROR: wget: exited with error 4\n' +
+    'WARNING: updating and opening https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/mt7622/kmods/6.12.122-1-ab/packages.adb: unexpected end of file\n' +
+    'wgetFailed to send request: Operation not permitted\n' +
+    'WARNING: updating and opening http://198.18.0.1:8080/repo/repo0/packages.adb: unexpected end of file\n' +
+    'wgetFailed to send request: Operation not permitted\n' +
+    '2 unavailable, 0 stale; 0 distinct packages available\n') + '\n---\n');
+print(apk_error('ERROR: unable to select packages:\n  foo (no such package):\n    required by: world[foo]\n') + '\n---\n');
+let big = '';
+for (let i = 0; i < 30; i++)
+    big += 'ERROR: wget: exited with error 4\nWARNING: updating and opening https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/mt7622/r' + i + '/packages.adb: unexpected end of file\nwgetFailed to send request: Operation not permitted\n';
+print(apk_error(big) + '\n');
+EOS
+    r 'ucode -L /usr/share/ucode /tmp/fwu-apkerr.uc' > "$W/fwu-apkerr.txt" || return 1
+    python3 - "$W/fwu-apkerr.txt" <<'EOS'
+import re, sys
+parts = open(sys.argv[1]).read().split('\n---\n')
+assert len(parts) == 3, 'expected 3 parts, got %d' % len(parts)
+repo_sec, add_sec, big = parts
+# failed repositories and distinct messages, once each
+lines = repo_sec.strip().split('\n')
+assert lines[0] == 'Repositories:' and len(lines) == 7, lines
+urls = [l[2:] for l in lines[1:4]]
+assert len(set(urls)) == 3 and all(u.startswith('https://downloads.openwrt.org/') or u.startswith('http://198.18.0.1:8080/') for u in urls), urls
+assert lines[4] == 'Messages:' and lines[5] == '  unexpected end of file' and lines[6] == '  Failed to send request: Operation not permitted', lines
+assert 'wgetFailed' not in repo_sec and 'ERROR' not in repo_sec, repo_sec
+# an apk add error keeps the ERROR line and the lines below it, indentation included
+assert add_sec.strip().split('\n') == ['ERROR: unable to select packages:', '  foo (no such package):', '    required by: world[foo]'], add_sec
+# many repositories: cut on whole lines at 600 characters
+bl = big.strip().split('\n')
+assert bl[0] == 'Repositories:' and bl[-1] == '...' and len(big) <= 605, (len(big), bl[-1])
+assert len(bl) >= 6, bl
+assert all(re.match(r'^  https://downloads\.openwrt\.org/releases/25\.12\.7/targets/mediatek/mt7622/r\d+/packages\.adb$', l) for l in bl[1:-1]), bl
+EOS
+}
+
 fwu_srv_count() { # <fixed substring of the request line>: requests in the release server log
     [ -f "$W/fwu-srv.log" ] || { echo 0; return 0; }
     grep -c "GET .*$1" "$W/fwu-srv.log" || true
@@ -2530,6 +2574,7 @@ test_update_group() {
     check "fwupdate download: the image is ready and its SHA256 matches release.json" t_fwu_download
     check "the download shows checking, downloading, verifying and ready; the bytes never go back" t_fwu_progress
     check "a second download of the same release reuses the verified image" t_fwu_reuse
+    check "the restore error text lists repositories and distinct messages once, whole lines" t_fwu_apk_error
     check "a wrong SHA256 in release.json fails with checksum and leaves no image" t_fwu_checksum
     check "a release.json that changes between check and download fails with changed" t_fwu_changed
     check "check and download again after the error cases" t_fwu_download_again

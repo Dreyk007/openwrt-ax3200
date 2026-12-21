@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI firmware update for this build
 LUCI_DESCRIPTION:=Checks the GitHub releases of this build, shows a notice on the Overview page \
-	and installs a new release from LuCI (System -> Build updates).
+	and installs a new release from LuCI (AX3200 / Redmi AX6S -> Build updates).
 LUCI_DEPENDS:=+luci-base +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +curl +ca-bundle
 
 define Package/luci-app-fwupdate/config
@@ -123,6 +123,7 @@ ifeq ($(FWUPDATE_FEAT_PACKAGES),false)
 	      $(PKG_BUILD_DIR)/root/usr/share/ucode/fwupdate/cli_packages.uc \
 	      $(PKG_BUILD_DIR)/root/usr/share/fwupdate/cmd/fwupdate-packages.uc \
 	      $(PKG_BUILD_DIR)/htdocs/luci-static/resources/fwupdate/packages.js \
+	      $(PKG_BUILD_DIR)/htdocs/luci-static/resources/preload/fwupdate.js \
 	      $(PKG_BUILD_DIR)/root/etc/uci-defaults/90-fwupdate-packages \
 	      $(PKG_BUILD_DIR)/root/lib/upgrade/keep.d/luci-app-fwupdate
 endif
