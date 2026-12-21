@@ -15,6 +15,7 @@ A fork builds and publishes its own releases with the same workflow ([BUILDING.m
 
 * **Update check:** the image records the repository it was built from (the workflow's repository, or the `origin` remote of a local build) in `/etc/ax3200_release`, and the routers check that repository's releases; nothing in `ax3200.config` names a repository. A local build from a tree without a GitHub `origin` records none, and its routers have nothing to check: pass `AX3200_REPO=<owner>/<repo>` to `build.sh`.
 * **`release.json`, the image links and the attestation commands** of a release name the fork's repository.
+* **`rollback_min` in `release.json`:** the workflow input of that name (`--min-target`) is a full tag; the default `v25.12.6-ax3200-r15` names this project's tag, so a fork with its own tags sets the input to its own oldest tag it supports (cleared, the updater uses that same default). Release entries in `release.json` list only the fork's releases; rollback offers the older ones among them.
 * **`ax3200-update.sh`** on a router built by the fork fetches the fork's releases and scripts. It names this project only for its releases before R10, which record no repository.
 
 ## 3. Repository settings

@@ -105,6 +105,29 @@ return baseclass.extend({
 		this.renderInstalled();
 		this.renderPackages();
 		this.renderRelease();
+		this.resumeRollback();
+	},
+
+	/* A page opened again, reloaded or kept in a second browser finds a rollback download or a
+	 * ready rollback image that is still on the router: show its progress or confirm dialog. */
+	resumeRollback: function() {
+		const d = this.data, dl = d && d.download;
+		if (!dl || !dl.rollback || d.off) {
+			this.rbModalKey = null;
+			return;
+		}
+		const downloading = (dl.state == 'downloading' || dl.state == 'verifying');
+		if (!downloading && dl.state != 'ready') {
+			this.rbModalKey = null;
+			return;
+		}
+		if (this.rbModalKey)
+			return;
+		this.rbModalKey = 'open';
+		if (dl.state == 'ready')
+			this.showRollbackConfirm(d, dl.tag);
+		else
+			this.showDownload({ rollbackTag: dl.tag });
 	},
 
 	/* drawn again only for a new link, so that the button is not replaced under the pointer */
@@ -263,18 +286,72 @@ return baseclass.extend({
 		else if (st && st.checked)
 			last = common.fmtTime(st.checked) + (st.error ? ' · ' + _('failed: %s').format(common.checkError(st.error)) : '');
 
+		const releases = this.rollbackReleases();
+		const canRollback = releases.length && common.feature(d, 'self_update');
 		dom.content(this.node('fwupdate-installed'), [
 			E('table', { 'class': 'table' }, [
 				row(_('Release'), inst.release || _('local build')),
 				row(_('Last check'), last),
 				(st && st.error && st.success) ? row(_('Last successful check'), common.fmtTime(st.success)) : ''
 			]),
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'disabled': d.checking ? '' : null,
-				'click': ui.createHandlerFn(this, 'handleCheck')
-			}, _('Check now'))
+			E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
+				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'disabled': d.checking ? '' : null,
+					'click': ui.createHandlerFn(this, 'handleCheck')
+				}, _('Check now')),
+				canRollback ? E('button', {
+					'class': 'btn cbi-button',
+					'disabled': d.checking ? '' : null,
+					'click': ui.createHandlerFn(this, 'handleRollbackList')
+				}, _('Roll back to an earlier version…')) : ''
+			])
 		]);
+	},
+
+	rollbackReleases: function() {
+		const rb = this.data.status && this.data.status.rollback;
+		return (rb && rb.releases) || [];
+	},
+
+	handleRollbackList: function() {
+		const self = this, releases = this.rollbackReleases();
+		if (!releases.length)
+			return;
+		ui.showModal(_('Roll back to an earlier version'), [
+			E('p', _('Pick an earlier release. The settings are kept and your packages are installed again after the rollback.')),
+			E('div', { 'style': 'max-height:60vh; overflow:auto' }, releases.map(function(r) {
+				return E('div', { 'style': 'padding:.55em 0; border-bottom:1px solid var(--border-color-medium, #ddd)' }, [
+					E('div', {}, [
+						E('strong', r.tag), ' · ', common.fmtDate(r.date), ' · ',
+						E('a', { 'href': r.url, 'target': '_blank', 'rel': 'noreferrer' }, _('release page on GitHub'))
+					]),
+					E('div', { 'style': 'margin-top:.4em' }, E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': function() { return self.startRollback(r.tag); }
+					}, _('Roll back to %s').format(r.tag)))
+				]);
+			})),
+			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')))
+		]);
+	},
+
+	startRollback: function(tag) {
+		return common.callRollbackStart(tag).then(L.bind(function(res) {
+			if (res && res.error == 'not_allowed') {
+				ui.hideModal();
+				return this.showError(common.downloadError({ error: 'not_allowed' }));
+			}
+			if (res && res.result == 'busy') {
+				ui.hideModal();
+				return this.showBusy();
+			}
+			if (!res || res.result != 'started' || res.error) {
+				ui.hideModal();
+				return this.showError(_('The rollback could not be started. Try again.'));
+			}
+			this.showDownload({ rollbackTag: tag });
+		}, this));
 	},
 
 	renderRelease: function() {
@@ -461,10 +538,36 @@ return baseclass.extend({
 		return this.dlPct.pct;
 	},
 
-	showDownload: function() {
+	showDownload: function(opts) {
+		opts = opts || {};
+		const rollbackTag = opts.rollbackTag || null;
+		if (rollbackTag)
+			this.rbModalKey = 'open';
+		let stopped = false;
 		const progress = E('p', { 'class': 'spinning' }, _('Checking the release…'));
 		const bar = E('div', { 'class': 'cbi-progressbar', 'style': 'display:none' }, E('div', {}));
-		ui.showModal(_('Downloading the update'), [ progress, bar ]);
+		const content = [ progress, bar ];
+		let cancel = null;
+		if (rollbackTag) {
+			cancel = E('button', {
+				'class': 'btn cbi-button',
+				'click': L.bind(function() {
+					cancel.disabled = true;
+					return common.callRollbackCancel().then(L.bind(function(res) {
+						if (res && res.result == 'ok') {
+							stopped = true;
+							ui.hideModal();
+							return this.pollStatus();
+						}
+						cancel.disabled = false;
+					}, this), function() {
+						cancel.disabled = false;
+					});
+				}, this)
+			}, _('Cancel'));
+			content.push(E('div', { 'class': 'right' }, cancel));
+		}
+		ui.showModal(rollbackTag ? _('Downloading version %s').format(rollbackTag) : _('Downloading the update'), content);
 
 		/* the nodes are updated in place: a bar rebuilt each tick would not move smoothly */
 		const show = L.bind(function(text, pct) {
@@ -479,7 +582,11 @@ return baseclass.extend({
 		}, this);
 
 		const tick = L.bind(function() {
+			if (stopped)
+				return;
 			return common.callStatus().then(L.bind(function(data) {
+				if (stopped)
+					return;
 				const dl = data.download;
 				this.data = data;
 				if (dl && dl.checking) {
@@ -495,20 +602,93 @@ return baseclass.extend({
 					window.setTimeout(tick, 1000);
 				}
 				else if (dl && dl.state == 'ready') {
-					this.showConfirm(data);
+					if (rollbackTag) {
+						if (dl.rollback && dl.tag == rollbackTag)
+							this.showRollbackConfirm(data, rollbackTag);
+						else
+							this.showError(common.downloadError(dl || { error: 'changed' }));
+					}
+					else {
+						this.showConfirm(data);
+					}
+				}
+				else if (rollbackTag && dl && dl.error == 'cancelled') {
+					stopped = true;
+					ui.hideModal();
 				}
 				else {
 					/* no download.json: the release changed and the new check removed it */
-					this.showError(common.downloadError(dl || { error: 'changed' }));
+					this.showError(common.downloadError(dl || { error: rollbackTag ? 'cancelled' : 'changed' }));
+					if (rollbackTag)
+						stopped = true;
 				}
 				this.refresh();
 			}, this)).catch(function() {
 				/* a status request that failed while the router is busy: ask again */
-				window.setTimeout(tick, 2000);
+				if (!stopped)
+					window.setTimeout(tick, 2000);
 			});
 		}, this);
 
 		window.setTimeout(tick, 1000);
+	},
+
+	showRollbackConfirm: function(d, tag) {
+		this.rbModalKey = 'open';
+		const st = d.status, dl = d.download;
+		const latest = (st && st.latest && st.latest.tag) || '';
+		if (dl.allow_backup === false) {
+			ui.showModal(_('Roll back to %s').format(tag), [
+				E('p', { 'class': 'alert-message warning' }, _('This firmware cannot keep the current settings.')),
+				E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
+			]);
+			return;
+		}
+		const count = this.packages ? this.packages.count(this) : 0;
+		const keepPackages = !!(this.packages && count > 0);
+		ui.showModal(_('Roll back to %s').format(tag), [
+			E('p', _('The settings are kept.')),
+			...(this.packages ? this.packages.rollbackExtras(this, keepPackages) : []),
+			/* the target may be the latest release itself */
+			(latest && latest != tag) ? E('p', { 'class': 'alert-message warning' },
+				_('After the rollback, %s will offer the update to %s again; you can skip it on the update page.').format(tag, latest)) : '',
+			E('p', _('Do not unplug the router while it installs the firmware.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, function() {
+					return common.callRollbackCancel().then(L.bind(function() {
+						ui.hideModal();
+						return this.pollStatus();
+					}, this), L.bind(function() {
+						this.rbModalKey = null;
+						ui.hideModal();
+					}, this));
+				}) }, _('Cancel')), ' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': ui.createHandlerFn(this, function() {
+						return this.doRollbackInstall(tag, keepPackages);
+					})
+				}, _('Install'))
+			])
+		]);
+	},
+
+	doRollbackInstall: function(tag, packages) {
+		return common.callRollbackInstall(tag, packages).then(L.bind(function(res) {
+			if (res && res.error == 'packages')
+				return this.showError(_('The list of packages could not be saved.'));
+			if (!res || res.error)
+				return this.showError(_('The rollback could not be started. Try again.'));
+			const text = E('p', { 'class': 'spinning' }, E('strong', _('The router is installing the firmware. Do not unplug it.')));
+			ui.showModal(_('Installing the firmware'), [ text ]);
+			common.waitForRestart([ window.location.host ], function() {
+				dom.content(text, E('strong', _('The router restarts. The page opens again when it is back.')));
+			}).then(function(origin) {
+				window.location.href = common.updatePageUrl(origin);
+			}, function(why) {
+				common.showWaitError(why, false);
+			});
+		}, this));
 	},
 
 	/* the choice of "Keep settings" next to the button, unless the release or the image rule it out */

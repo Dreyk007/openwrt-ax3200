@@ -28,6 +28,9 @@ msgstr ""
 msgid "After installing your packages the router restarts once."
 msgstr ""
 
+msgid "After the rollback, %s will offer the update to %s again; you can skip it on the update page."
+msgstr ""
+
 msgid "Attempts: %d, the last at %s."
 msgstr ""
 
@@ -70,6 +73,9 @@ msgstr ""
 msgid "Details"
 msgstr ""
 
+msgid "Do not unplug the router while it installs the firmware."
+msgstr ""
+
 msgid "Do not unplug the router while it installs the update."
 msgstr ""
 
@@ -77,6 +83,9 @@ msgid "Download a backup of the settings"
 msgstr ""
 
 msgid "Downloading the update"
+msgstr ""
+
+msgid "Downloading version %s"
 msgstr ""
 
 msgid "Downloading: %s of %s MB"
@@ -119,6 +128,9 @@ msgid "Installed not from a repository (from a file or by a script), install the
 msgstr ""
 
 msgid "Installed not from a repository (from a file or by a script), to be installed again by hand"
+msgstr ""
+
+msgid "Installing the firmware"
 msgstr ""
 
 msgid "Installing the update"
@@ -181,6 +193,9 @@ msgstr ""
 msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
 msgstr ""
 
+msgid "Once the router is online after the rollback, it installs your packages again."
+msgstr ""
+
 msgid "Once the router is online after the update, it installs your packages again."
 msgstr ""
 
@@ -193,6 +208,9 @@ msgstr ""
 msgid "Packages installed not from a repository have to be installed again by hand."
 msgstr ""
 
+msgid "Pick an earlier release. The settings are kept and your packages are installed again after the rollback."
+msgstr ""
+
 msgid "Release"
 msgstr ""
 
@@ -200,6 +218,15 @@ msgid "Replaced"
 msgstr ""
 
 msgid "Restarting the router"
+msgstr ""
+
+msgid "Roll back to %s"
+msgstr ""
+
+msgid "Roll back to an earlier version"
+msgstr ""
+
+msgid "Roll back to an earlier version…"
 msgstr ""
 
 msgid "Services switched off again"
@@ -247,6 +274,9 @@ msgstr ""
 msgid "The download stopped. Try again."
 msgstr ""
 
+msgid "The download was cancelled."
+msgstr ""
+
 msgid "The downloaded file is damaged. Try again."
 msgstr ""
 
@@ -262,6 +292,9 @@ msgstr ""
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr ""
 
+msgid "The rollback could not be started. Try again."
+msgstr ""
+
 msgid "The router did not answer again. Check it and reload this page."
 msgstr ""
 
@@ -272,6 +305,9 @@ msgid "The router did not start installing the update. It is still running the s
 msgstr ""
 
 msgid "The router does not accept this firmware file."
+msgstr ""
+
+msgid "The router is installing the firmware. Do not unplug it."
 msgstr ""
 
 msgid "The router is installing the update. Do not unplug it."
@@ -308,6 +344,12 @@ msgid "This firmware was built locally, so the router cannot tell whether this r
 msgstr ""
 
 msgid "This is the latest release: %s."
+msgstr ""
+
+msgid "This release cannot be installed from the page: it has no release information."
+msgstr ""
+
+msgid "This release cannot be rolled back to from the current firmware."
 msgstr ""
 
 msgid "This release has to be installed manually."

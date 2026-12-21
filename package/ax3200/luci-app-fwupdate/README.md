@@ -2,7 +2,8 @@
 
 Checks the GitHub releases of a firmware build, shows a notice on the LuCI Overview page and
 installs a new release from the update page (*AX3200 / Redmi AX6S → Build updates*), with the settings kept
-and, if wanted, the user's packages installed again after the update. The updater also updates
+and, if wanted, the user's packages installed again after the update. From R18 the page can also
+roll back to an earlier release in the same way. The updater also updates
 itself: a small core stays in the image, and the updater code comes as a signed package with
 every release.
 
@@ -70,7 +71,7 @@ The updater is split in two parts:
 
 | | Core: only in the image | Updater code: built-in copy and package |
 |---|---|---|
-| ucode | the launchers `/usr/libexec/fwupdate` and `/usr/libexec/fwupdate-packages`; `fwupdate.onoff` (`onoff.uc`); `fwupdate.selfupdate` (`selfupdate.uc`, plain script) | `common`, `build`, `fetch`, `release`, `image`, `packages`, `cli_fwupdate`, `cli_packages` in `/usr/share/ucode/fwupdate/`; the command entries `/usr/share/fwupdate/cmd/fwupdate.uc` and `fwupdate-packages.uc` |
+| ucode | the launchers `/usr/libexec/fwupdate` and `/usr/libexec/fwupdate-packages`; `fwupdate.onoff` (`onoff.uc`); `fwupdate.selfupdate` (`selfupdate.uc`, plain script) | `common`, `build`, `fetch`, `rollback`, `release`, `image`, `packages`, `cli_fwupdate`, `cli_packages` in `/usr/share/ucode/fwupdate/`; the command entries `/usr/share/fwupdate/cmd/fwupdate.uc` and `fwupdate-packages.uc` |
 | LuCI | the rpcd plugin and its ACL, `menu.d`, the preload class `preload/fwupdate.js` (the warning while a restore waits, on every LuCI page); the loader view `view/system/fwupdate.js`, the loader include `view/status/include/05_fwupdate.js` and `fwupdate/loader.js` | `fwupdate/page.js`, `fwupdate/notice.js`, `fwupdate/common.js`, `fwupdate/packages.js` and the package's `i18n/<lang>.json` |
 | other | init script, daemon, uci-defaults, keep.d, `/etc/config/fwupdate`, `build.json`, `/usr/share/fwupdate/keys/<fingerprint>` | — |
 
@@ -137,6 +138,7 @@ fwupdate check            # read release.json, write /tmp/fwupdate/status.json
 fwupdate download         # read release.json again, download and verify the image
 fwupdate selftest         # load every module of the updater code and read every state file
 fwupdate rpc <method> <json>   # answer a method the rpcd plugin does not have
+fwupdate rollback <tag>   # fetch, download and verify the image of an offered older release
 fwupdate updater status   # state of the updater package (JSON, with source and time)
 fwupdate updater boot     # verify the cached package and activate it (one-shot at boot)
 fwupdate updater drop     # deactivate the package and delete the cache; bad marks stay
@@ -170,7 +172,7 @@ seed config enables (with `CONFIG_FWUPDATE_PACKAGES` off: no `packages.uc`, `cli
 - `schema` is 1; `api` lists the core interface levels the package works with; `min_release` is
   the oldest image tag it needs (`""` for none); `files` maps every package file to its SHA256.
 - The same tree and tag give the same bytes: sorted entries, mtime 0, owner 0, mode 0644, gzip
-  without a timestamp.
+  without a timestamp. The archive includes `rollback.uc`, which `cli_fwupdate.uc` imports.
 
 The builder is `.github/scripts/fwupdate-updater.py`:
 
@@ -246,7 +248,9 @@ GitHub release of a tag, the sysupgrade image with its size and SHA256, the list
 with their changes, per release how it may be installed (`auto`, `reset`, `manual`), the
 optional `support` link and the optional `updater` package. With `--support-url` it writes
 `"support": {"url": "<url>"}` (an empty URL hides the support line; without the option the
-field is left out). The updater reads `release.json` of the latest release; the hidden uci
+field is left out). With `--min-target <tag>` it writes `"rollback_min": "<tag>"` (the tag
+must match the release tag pattern; without the option the field is left out and the output
+stays byte-identical). The updater reads `release.json` of the latest release; the hidden uci
 option `fwupdate.settings.url` points it at a test server instead.
 
 ## Downloads
@@ -279,6 +283,66 @@ says `ready`. The core therefore keeps the check busy (`download` and `discard` 
 turning the module off answers `busy`); the page shows the verifying step at 100 % (the core's
 `status()` reports `done` 0 for `downloading` once `firmware.part` is renamed, so the page reads
 `verifying` and never shows less than before).
+
+## Rollback to an earlier release
+
+The page's *Installed firmware* section shows *Roll back to an earlier version…* when
+`status.json` carries a non-empty `rollback.releases` and the build has the self-update feature.
+`check()` computes the list from the latest `release.json` and the installed release:
+`rollback.releases` holds the entries of `release.json`'s `releases` that are older than the
+installed release, at least the threshold and sorted newest first (`tag`, `date`, `url`,
+`upgrade`). The threshold is `rollback_min` of the latest `release.json` (a full tag) when
+present; without it, `v25.12.6-ax3200-r15`, built into `rollback.uc`. A target is
+left out when any entry strictly between it and the installed release has `upgrade` other than
+`auto` (an unknown method counts as `manual`). A failed check keeps the last list. The latest
+`release.json` lists at most the last 20 releases, so older ones cannot be offered.
+
+The updater code's rpc methods, reached through the core's `call {method, args}`:
+
+- `rollback_start {tag}` — refuses `off` while the module is off, `not_allowed` for a tag not
+  in the offered list, `busy` while a download runs or a restore is active. Otherwise it writes
+  `download.json` with `rollback: true`, `tag`, `checking: true` and `started: time()` and
+  starts `fwupdate rollback <tag>` detached (`setsid`, pidfile `/tmp/fwupdate/rollback.pid`,
+  output discarded). The core's busy checks (`download`, `discard`, `onoff.turn_off`) treat
+  `state: downloading` as a running download, so the rollback holds them alike.
+- The `rollback` command checks a cancel marker, the switch, the tag and the offered list; the
+  image base URL is the prefix through `/releases/download/` of the latest sysupgrade URL
+  (`release.json` or `status.latest`), else the GitHub repository of the installed release. It
+  fetches `<prefix>/<tag>/release.json` into `/tmp/fwupdate/rollback.release.json` and requires
+  `tag` equal to the chosen tag, a `releases` array and a `sysupgrade` object with the URL
+  under the prefix, a 64-hex SHA256 and a positive integer size. HTTP 404 answers
+  `release_missing`, other fetch failures `network`, `tls`, `response`, `stalled` or `http`.
+  After the free-space test it downloads the image to `firmware.part` with the same curl limits
+  as an update (connect 30 s, speed limit, 840 s total), checks the size and SHA256, writes
+  `downloading` with `verifying: true` and `done` at the full size, renames it to
+  `firmware.bin`, runs `validate_firmware_image` and `sysupgrade -T`, and writes `ready` with
+  `rollback: true`, `tag`, `valid`, `allow_backup` and `sha256` (or an `error` and no part or
+  image: `space`, `size`, `checksum`, `invalid`, `cancelled`). The target release file is
+  removed afterwards.
+- `rollback_cancel` — waits up to 1 s for the pidfile (else writes the marker
+  `/tmp/fwupdate/rollback.cancel`), kills the download's process group (`TERM`, then `KILL`),
+  removes the part, image and target release file and writes
+  `{state: 'error', error: 'cancelled', rollback: true, ...}`; answers `{"result":"ok"}`.
+- `rollback_install {tag, packages}` — requires a ready `download.json` with `rollback: true`,
+  the same `tag`, `valid: true`, `allow_backup` not `false` and the image present
+  (`not_ready` otherwise), the target still offered (`changed` otherwise) and the image's
+  SHA256 equal to `download.json`'s (`not_ready`). With `packages: true` and the feature it
+  runs `fwupdate-packages request <tag>` (`packages` on failure), else with the feature
+  `fwupdate-packages forget`. Then it starts `/sbin/sysupgrade <image>` after 1 s in the
+  background: the settings are always kept. It answers `{"result":"ok","keep":true}`.
+
+The target image's own `90-fwupdate-packages` turns the request into a pending restore and
+restores the packages from the saved repositories; the saved `restore.json` and
+`packages.json` formats are the ones of R11 and newer. A package built for another kernel
+(for example a `kmod-*` built for the newer image's kernel) cannot be installed on the older
+kernel: the target's restore leaves it in `result.failed` (`state: partial`) and installs the
+rest. The page maps the errors `release_missing`, `cancelled` and `not_allowed`, disables the
+button while a check runs, shows the list with tag, date and release link, a progress modal
+with Cancel while downloading, a confirm dialog (settings kept, package extras, warning that
+the older release offers the update again, the unplug warning) and the install wait; the
+cancel in the confirm dialog removes the verified image. A page loaded again or reloaded while
+`download.json` has `rollback: true` reopens the progress modal while downloading and the
+confirm dialog when the image is ready (an error stays as it is).
 
 ## Taking an updater package
 
@@ -494,10 +558,11 @@ Under `/tmp/fwupdate` (recreated per boot):
 
 | File | Fields |
 |---|---|
-| `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes), `support` (the release's link when it names a valid one) |
+| `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes), `rollback` (`releases[]`: tag, date, url, upgrade of the offered older releases, newest first), `support` (the release's link when it names a valid one) |
 | `release.json` | the validated `release.json` of the last successful check, including `updater` |
-| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail` |
+| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail`, `rollback` (`true` for a rollback image; `tag` then names its target) |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
+| `rollback.pid`, `rollback.release.json`, `rollback.cancel` | pid of the running `fwupdate rollback` command, its fetched target `release.json` and the cancel marker before the pidfile exists; removed when the rollback ends |
 | `updater/` | the active verified updater package: `manifest.json`, `manifest.sig`, `ucode/`, `cmd/`, `htdocs/`, `i18n/` |
 | `updater.new/` | the fresh stage while a package is checked; removed on every exit |
 | `updater.old/` | the previous active package during activation; removed right after |
@@ -540,7 +605,9 @@ forbids it) and, with the feature, the packages, then flash; `skip {tag}`; `asu_
 manifest lists, answers `{"tag": <tag>, "source": <file content>}`; otherwise
 `{"error":"builtin"}`. `call {method, args}` (ACL write) — runs `fwupdate rpc <method> <json>`
 through the launcher under its 20 s deadline and answers the printed JSON, or
-`{"error":"call"}`.
+`{"error":"call"}`. The updater code of R18 answers `rollback_start {tag}`,
+`rollback_cancel` and `rollback_install {tag, packages}` through `call` (see *Rollback to an
+earlier release*); an image whose updater code predates them answers `{"error":"no_method"}`.
 
 Without the *Keep my packages* feature the `packages*` methods answer `{"error":"disabled"}`
 and `upgrade` ignores `packages: true`. While the module is off every method but `status` and
@@ -556,7 +623,8 @@ The core in the image has interface level 1 (`api` in `build.json`). Level 1 con
 - the exports of `fwupdate.onoff` (`is_off`, `turn_off`, `turn_on`) and of
   `fwupdate.selfupdate` (`active_tag`, `active_dir`, `status`, `take`, `boot`, `drop`, `crash`);
 - the plugin's methods and answers (`status` with `updater`, `source`, `call`, `off`,
-  `disabled`, the packages methods);
+  `disabled`, the packages methods); `call` runs the updater code's own methods
+  (`rollback_start`, `rollback_cancel`, `rollback_install` in R18);
 - the files under `/tmp/fwupdate` and `/etc/fwupdate`;
 - `build.json`;
 - the uci options (`fwupdate.settings.*`);

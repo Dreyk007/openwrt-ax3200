@@ -114,6 +114,18 @@ function confirmExtras(v, packages) {
 	];
 }
 
+/* the package lines of the rollback confirm dialog */
+function rollbackExtras(v, packages) {
+	if (!packages)
+		return [];
+	const hand = manual(v);
+	return [
+		E('p', _('Once the router is online after the rollback, it installs your packages again.')),
+		hand.length ? packageList(_('Packages installed not from a repository (from a file or by a script) are not installed again'), hand) : '',
+		(v.pkgs.added.length > hand.length || v.pkgs.removed.length) ? rebootNote() : ''
+	];
+}
+
 /* the section under the page: what happened to the user's packages after the update */
 function render(v) {
 	const d = v.data, pk = d.packages;
@@ -213,6 +225,6 @@ function render(v) {
  * members; they all work on the closures declared above. */
 return baseclass.extend({
 	count, manual, keepInput, details, notBack,
-	confirmExtras, render, packageList, reasonList,
+	confirmExtras, rollbackExtras, render, packageList, reasonList,
 	packageReason, rebootNote
 });

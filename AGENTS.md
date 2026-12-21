@@ -70,12 +70,37 @@ documents do not cover.
   hwsim rejects the antenna and distance settings (`-95` in the log), not a fault of the image.
 - Options: `tests/qemu/bench.sh --help`. What a group checks: the comment that opens its section
   in `bench.sh` and the comment of each check. Results and the serial console go to
-  `tmp/qemu-bench/`. A full `--prev-image` run takes about 20 minutes with `--jobs 2`.
+  `tmp/qemu-bench/`. A full `--prev-image` run takes about 44 minutes with `--jobs 2`.
 - The group `update` needs a twin built with a release tag
   (`AX3200_RELEASE=v25.12.7-ax3200-r99 ./build.sh --ccache --qemu`), else it skips. `--prev-image`
   takes the twin of the oldest supported release (`DG_TAG` in `bench.sh`); build it from its tag
   with the twin commit cherry-picked: `git checkout v25.12.6-ax3200-r16 && git cherry-pick
   7d94802a35 && AX3200_RELEASE=v25.12.6-ax3200-r16 ./build.sh --ccache --qemu`.
+- The group `rollback` needs the twins `/work/r15`, `/work/r16`, `/work/r17` and the
+  target-kernel `kmod-dummy` repositories `/work/kmods/r15-r16`, `/work/kmods/r17` with their
+  signing key; without any of them it skips and names what is missing. Build them in a throwaway
+  task (each build replaces `bin/`):
+  - Twins: R15 and R16 from their tag with the twin commit, R17 from `188b903678`:
+    `git checkout v25.12.6-ax3200-r15 && git cherry-pick 7d94802a35 && AX3200_RELEASE=v25.12.6-ax3200-r15 ./build.sh --ccache --qemu`
+    (the same with `r16`); `git checkout 188b903678 && AX3200_RELEASE=v25.12.6-ax3200-r17 ./build.sh --ccache --qemu`.
+    Copy `bin/targets/armsr/armv8/openwrt-armsr-armv8-generic-squashfs-combined-efi.img.gz` and
+    `openwrt-armsr-armv8-generic.manifest` into `/work/r15`, `/work/r16`, `/work/r17`.
+  - `kmod-dummy` repositories: build the R15 twin and the R17 tree with
+    `CONFIG_PACKAGE_kmod-dummy=m` (R17's `build.sh` already selects it; add the same `echo` line
+    to the R15 twin's QEMU `build.sh`). Selecting it changes the kernel config hash, so the
+    package's `kernel=` dependency does not match the twin's kernel: extract
+    `bin/targets/armsr/armv8/packages/kmod-dummy-6.12.112-r1.apk` into a directory tree owned by
+    root, and repack it with
+    `staging_dir/host/bin/apk mkpkg -F <root> -I name:kmod-dummy -I version:6.12.112-r1 -I 'description:The dummy network device' -I arch:aarch64_generic -I license:GPL-2.0-only -I origin:feeds/base/kernel/linux -I 'depends:kernel=<kernel version from the target manifest>' -I provides:kmod-dummy-any -s post-install:<scripts>/post-install -s pre-deinstall:<scripts>/pre-deinstall -s post-upgrade:<scripts>/post-upgrade -o <repo>/kmod-dummy-6.12.112-r1.apk`
+    (scripts from the build's `build_dir/target-*/linux-armsr_armv8/packages/apk-aarch64_generic/kmod-dummy`;
+    the R15/R16 repositories share the kernel, use the R15 twin's build, the R17 repository uses
+    `188b903678`). Make a throwaway key with
+    `openssl ecparam -name prime256v1 -genkey -noout -out /work/kmods/sign-key.pem && openssl ec -in /work/kmods/sign-key.pem -pubout -out /work/kmods/sign-pub.pem`,
+    and in each repository run `staging_dir/host/bin/apk mkndx --allow-untrusted --sign-key
+    /work/kmods/sign-key.pem --output packages.adb kmod-dummy-6.12.112-r1.apk`.
+- The group `rollback` runs the error cases, the R17-with-R18-package round and the R15 target
+  round trip by default (about 24 min; full bench about 44 min); `RB_TARGETS="r17 r16 r15"` runs
+  all three target round trips (about 43 min for the group, a 63 min full bench).
 - `--ui <minutes>` keeps the twin and its release server up and forwards its LuCI to TCP
   127.0.0.1:18080 of the bench's network namespace; `tmp/qemu-bench/ui.txt` lists the helpers
   (another release, the support link, updater test packages, offline, a waiting restore, stop).

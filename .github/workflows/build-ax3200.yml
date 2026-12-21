@@ -33,6 +33,10 @@ on:
         description: 'For reset/manual: link to the instructions (optional)'
         required: false
         default: ''
+      rollback_min:
+        description: 'Lowest release tag the update page may roll back to (rollback_min in release.json; empty: none)'
+        required: false
+        default: 'v25.12.6-ax3200-r15'
       runner:
         description: 'Runner image'
         type: choice
@@ -170,6 +174,7 @@ jobs:
           NOTE_EN: ${{ inputs.upgrade_note_en }}
           NOTE_RU: ${{ inputs.upgrade_note_ru }}
           UPGRADE_URL: ${{ inputs.upgrade_url }}
+          ROLLBACK_MIN: ${{ inputs.rollback_min }}
           UPDATER: ${{ steps.updater.outputs.package }}
         run: |
           # Same files as build.sh leaves in the target directory (without packages/)
@@ -191,10 +196,14 @@ jobs:
           if [ -n "$UPDATER" ] && [ -f "$UPDATER" ]; then
             updater_args+=(--updater "$UPDATER")
           fi
+          rollback_args=()
+          if [ -n "$ROLLBACK_MIN" ]; then
+            rollback_args+=(--min-target "$ROLLBACK_MIN")
+          fi
           python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$tag" --commit "$GITHUB_SHA" --repo-url "$url" \
             --image "release/$prefix-squashfs-sysupgrade.itb" --prev-tag "$prev" --prev-json prev-release.json \
             --upgrade "$UPGRADE" --note-en "$NOTE_EN" --note-ru "$NOTE_RU" --upgrade-url "$UPGRADE_URL" \
-            --support-url "$support_url" "${updater_args[@]}" > release/release.json
+            --support-url "$support_url" "${rollback_args[@]}" "${updater_args[@]}" > release/release.json
           # GitHub lists the assets below the notes, so the notes start with direct links to
           # the two images most people need and keep everything else in collapsed sections.
           link() { echo "[\`…${1#"$prefix"}\`]($url/releases/download/$tag/$1)"; }

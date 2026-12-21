@@ -297,6 +297,8 @@ From R10 on, the router looks for new releases of this build on GitHub. When a r
 
 This is standard OpenWrt behaviour: an update removes the packages you installed yourself. With **Keep my packages** next to the update button (on by default), the router installs them again once it is online after the update, and repeats replacements of image packages, such as `dnsmasq-full` instead of `dnsmasq`; services you had turned off stay off. Packages installed not from a repository (from a file or by an install script) have to be installed again by hand: the page lists them. After installing them, the router restarts once, so that they start as after a normal boot. An update made another way (*Backup / Flash Firmware*, `sysupgrade`) does not restore packages.
 
+From R18 the page can also roll back to an earlier release: in *Installed firmware* click **Roll back to an earlier version…**, pick the release and confirm. The settings are kept, your packages are installed again once the older release is online, and that release offers the update again (you can skip it). You can go back as far as R15.
+
 **Updating earlier releases (R6–R14) with one command.** On R10–R14 the update page fails with "no connection to GitHub", and R6–R9 have no update page. To update any earlier release of this build to the latest one with the settings and packages kept, run this over SSH or in LuCI's web terminal (*Services → Terminal*):
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Dreyk007/openwrt-ax3200/HEAD/ax3200-update.sh | sh

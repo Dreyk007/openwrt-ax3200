@@ -43,7 +43,7 @@ GROUP_ROLE=0
 
 usage() {
     cat <<EOF
-Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,self,onoff,downgrade>]
+Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,self,onoff,rollback,downgrade>]
           [--ui <minutes>] [--prev-image <file>] [--jobs <n>]
   --official   boot the official OpenWrt $VERSION armsr/armv8 image (sha256sums checked)
   --shell      open a shell in the LAN namespace after the tests; the router stays up
@@ -77,7 +77,7 @@ done
 
 for group in ${ONLY//,/ }; do
     case "$group" in
-        pppoe|wifi|l2tp|doh|update|self|onoff|downgrade) ;;
+        pppoe|wifi|l2tp|doh|update|self|onoff|rollback|downgrade) ;;
         *) echo "Unknown group for --only: $group"; usage; exit 1 ;;
     esac
 done
@@ -88,7 +88,7 @@ group_selected() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 
 # The update and downgrade groups wait for their reboots through a probe answered over DoH, and
 # only the doh group starts those servers: an --only list naming them runs doh too.
-if [ -n "$ONLY" ] && { [[ ",$ONLY," == *",update,"* ]] || [[ ",$ONLY," == *",downgrade,"* ]]; }; then
+if [ -n "$ONLY" ] && { [[ ",$ONLY," == *",update,"* ]] || [[ ",$ONLY," == *",downgrade,"* ]] || [[ ",$ONLY," == *",rollback,"* ]]; }; then
     [[ ",$ONLY," == *",doh,"* ]] || ONLY="doh,$ONLY"
 fi
 USER_ONLY="$ONLY"
@@ -162,12 +162,12 @@ GUEST_ID="${BENCH_GUEST:-0}"
 group_weight() {
     case "$1" in
         pppoe) echo 100 ;; wifi) echo 30 ;; l2tp) echo 35 ;;
-        self) echo 540 ;; onoff) echo 320 ;; *) echo 100 ;;
+        self) echo 540 ;; onoff) echo 320 ;; rollback) echo 600 ;; *) echo 100 ;;
     esac
 }
 
 parallel_plan() {
-    local -a all=(pppoe wifi l2tp doh update self onoff downgrade)
+    local -a all=(pppoe wifi l2tp doh update self onoff rollback downgrade)
     local -a chain=() rest=() elig=() loads=()
     local g i n="$JOBS" best bestload
     PP_ROLE=()
@@ -182,7 +182,7 @@ parallel_plan() {
     for g in "${all[@]}"; do
         group_selected "$g" || continue
         case "$g" in
-            doh|update|downgrade) chain+=("$g") ;;
+            doh|update|rollback|downgrade) chain+=("$g") ;;
             *) rest+=("$g") ;;
         esac
     done
@@ -274,7 +274,7 @@ run_parallel_parent() {
     fails="$(python3 - "$W_ROOT" "$n" "$USER_ONLY" "$RUN_START" <<'PY'
 import os, re, sys, time
 root, n, user_only, run_start = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
-all_groups = ['pppoe', 'wifi', 'l2tp', 'doh', 'update', 'self', 'onoff', 'downgrade']
+all_groups = ['pppoe', 'wifi', 'l2tp', 'doh', 'update', 'self', 'onoff', 'rollback', 'downgrade']
 selected = [g for g in all_groups if not user_only or g in user_only.split(',')]
 plan = {}
 for line in open(os.path.join(root, 'guest-plan.txt')):
@@ -295,12 +295,15 @@ section_group = {
     'The updater, Keep my packages, sysupgrade': 'update',
     'The updater updates itself': 'self',
     'The off switch of build updates': 'onoff',
+    'Rollback to earlier releases': 'rollback',
 }
 def group_of(header):
     if header in section_group:
         return section_group[header]
     if header.startswith('Downgrade to '):
         return 'downgrade'
+    if header.startswith('Rollback to '):
+        return 'rollback'
     return None
 base_names = ['Boot', 'LAN services', 'WAN and firewall', 'Unavailable hardware']
 base_blocks = {}
@@ -3413,6 +3416,519 @@ test_self_group() {
     group_done Self
 }
 
+# --- Rollback to earlier releases: the older twin images under /work/r15, /work/r16 and
+# /work/r17 served as their own releases next to release.json (with rollback_min in it), and
+# the checks of the page's rollback path: the error answers, then each target with the settings
+# and packages kept and the target's own page returning to this twin.
+RB_BASE="${RB_BASE:-/work}"
+RB_MIN_TAG="${RB_MIN_TAG:-v25.12.6-ax3200-r15}"
+RB_TARGETS="${RB_TARGETS:-r15}"
+RB_TARGETS="${RB_TARGETS//,/ }"
+RB_PREPARE="r15 r16 r17"
+# kernel-matched kmod-dummy packages for the target kernels (the bench is offline, so it
+# serves what a target's own distfeeds would): r15 and r16 share one kernel, r17 another
+RB_KMOD_BASE="${RB_KMOD_BASE:-/work/kmods}"
+RB_KMOD_DIRS="r15-r16 r17"
+rb_tag() { echo "v25.12.6-ax3200-$1"; }
+rb_image() { echo "$RB_BASE/$1/openwrt-armsr-armv8-generic-squashfs-combined-efi.img.gz"; }
+rb_release() { r 'sed -n "s/^RELEASE=.//p" /etc/ax3200_release' 2>/dev/null | tr -d "'"; }
+
+rb_prepare_targets() {
+    local t tag img
+    [ -f "$FWU_SRV/release.json" ] || { echo "no latest release.json at $FWU_SRV/release.json"; return 1; }
+    for t in $RB_PREPARE; do
+        tag="$(rb_tag "$t")"
+        img="$(rb_image "$t")"
+        [ -f "$img" ] || { echo "rollback target image is missing: $img"; return 1; }
+        mkdir -p "$FWU_SRV/releases/download/$tag" || return 1
+        ln -sfn "$img" "$FWU_SRV/releases/download/$tag/$(basename "$img")" || return 1
+        bench_git python3 .github/scripts/fwupdate-release-json.py --id ax3200 --tag "$tag" \
+            --commit "$(bench_git git rev-parse HEAD)" --repo-url "$FWU_URL" --image "$img" \
+            --date "2026-12-14T12:00:00Z" > "$FWU_SRV/releases/download/$tag/release.json" || return 1
+    done
+    python3 - "$FWU_SRV/release.json" "$FWU_SRV" "$RB_MIN_TAG" $RB_PREPARE <<'PY' || return 1
+import json, sys
+p, srv, min_tag = sys.argv[1:4]
+targets = sys.argv[4:]
+d = json.load(open(p))
+d['rollback_min'] = min_tag
+have = {r.get('tag') for r in d.get('releases', [])}
+for t in targets:
+    tag = 'v25.12.6-ax3200-' + t
+    tr = json.load(open(f'{srv}/releases/download/{tag}/release.json'))
+    e = tr['releases'][0]
+    if tag not in have:
+        d.setdefault('releases', []).append({'tag': e['tag'], 'date': e['date'], 'url': e['url'],
+                                              'upgrade': e.get('upgrade', 'auto'), 'changes': []})
+json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
+PY
+}
+
+rb_missing_fixtures() {
+    local t d miss=""
+    for t in $RB_PREPARE; do
+        [ -f "$(rb_image "$t")" ] || miss="$miss $(rb_image "$t")"
+    done
+    [ -f "$RB_KMOD_BASE/sign-pub.pem" ] || miss="$miss $RB_KMOD_BASE/sign-pub.pem"
+    for d in $RB_KMOD_DIRS; do
+        [ -f "$RB_KMOD_BASE/$d/packages.adb" ] || miss="$miss $RB_KMOD_BASE/$d/packages.adb"
+        ls "$RB_KMOD_BASE/$d"/kmod-dummy-*.apk >/dev/null 2>&1 || miss="$miss $RB_KMOD_BASE/$d/kmod-dummy-*.apk"
+    done
+    printf '%s' "${miss# }"
+}
+
+rb_prepare_kmods() {
+    local d
+    [ -f "$RB_KMOD_BASE/sign-pub.pem" ] || { echo "missing target-kernel kmod signing key $RB_KMOD_BASE/sign-pub.pem"; return 1; }
+    for d in $RB_KMOD_DIRS; do
+        [ -f "$RB_KMOD_BASE/$d/packages.adb" ] || { echo "missing target-kernel kmod repository $RB_KMOD_BASE/$d"; return 1; }
+        mkdir -p "$FWU_SRV/rollback-kmods/$d" || return 1
+        for f in "$RB_KMOD_BASE/$d"/*; do
+            ln -sfn "$f" "$FWU_SRV/rollback-kmods/$d/$(basename "$f")" || return 1
+        done
+    done
+}
+
+rb_guest_kmod_repos() {
+    local d urls=""
+    for d in $RB_KMOD_DIRS; do
+        urls="$urls$FWU_URL/rollback-kmods/$d/packages.adb\n"
+    done
+    r 'mkdir -p /etc/apk/keys && cat > /etc/apk/keys/rollback-kmods.pem' < "$RB_KMOD_BASE/sign-pub.pem" || return 1
+    r "grep -q rollback-kmods /etc/apk/repositories.d/customfeeds.list 2>/dev/null || printf '%b' '$urls' >> /etc/apk/repositories.d/customfeeds.list
+       apk update" | grep -q 'OK: [1-9][0-9]* distinct packages available'
+}
+
+rb_call() { # <method> <json-args>
+    r "ubus call luci.fwupdate call '{\"method\":\"$1\",\"args\":$2}'"
+}
+
+rb_download_wait() { # print download.json once its state is ready or error (up to 120 s)
+    local i
+    for i in $(seq 1 120); do
+        if r 'test -f /tmp/fwupdate/download.json && grep -Eq "\"state\"[[:space:]]*:[[:space:]]*\"(ready|error)\"" /tmp/fwupdate/download.json'; then
+            r 'cat /tmp/fwupdate/download.json'
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+rb_wait_check() {
+    local i
+    for i in $(seq 1 90); do
+        if r 'test ! -e /tmp/fwupdate/checking && test -f /tmp/fwupdate/status.json && grep -q "\"rollback\"" /tmp/fwupdate/status.json'; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+rb_install_call() {
+    local tag="$1" out
+    out="$(r "ubus call luci.fwupdate call '{\"method\":\"rollback_install\",\"args\":{\"tag\":\"$tag\",\"packages\":true}}'" 2>&1 || true)"
+    printf '%s\n' "$out" > "$W/rb-install.json"
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' || { echo "rollback_install: $out"; return 1; }
+}
+
+rb_upgrade_call() {
+    r 'ubus call luci.fwupdate upgrade "{\"keep\":true,\"packages\":true}"'
+}
+
+rb_restore_after_flash() { # <label>: packages restore in the image now running, then its restart
+    local label="$1" old_id new_id st deadline
+    old_id="$(r 'cat /proc/sys/kernel/random/boot_id')"
+    # first-boot scripts turn the request for this release into a pending restore
+    deadline=$(( $(date +%s) + 90 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        st="$(r '/usr/libexec/fwupdate-packages status' 2>/dev/null)"
+        printf '%s' "$st" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"(pending|waiting|running)"' && break
+        printf '%s' "$st" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"(done|partial|failed|cancelled)"' && break
+        sleep 2
+    done
+    # the image's own distfeeds cannot answer here: empty them, retry, wait for the end
+    r ': > /etc/apk/repositories.d/distfeeds.list
+       /usr/libexec/fwupdate-packages retry' || return 1
+    st=""
+    deadline=$(( $(date +%s) + 360 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        st="$(r '/usr/libexec/fwupdate-packages status' 2>/dev/null)"
+        if printf '%s' "$st" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"(failed|partial)"'; then
+            echo "the restore on $label ended $st"
+            return 1
+        fi
+        printf '%s' "$st" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"done"' && break
+        sleep 2
+    done
+    printf '%s' "$st" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"done"' ||
+        { echo "the restore on $label did not finish within 360 s: $st"; return 1; }
+    printf '%s\n' "$st" > "$W/rb-restore-$label.json"
+    # the image restarts after the packages changed; wait for the new boot
+    new_id=""
+    deadline=$(( $(date +%s) + 300 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        new_id="$(r 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)"
+        if [ -n "$new_id" ] && [ "$new_id" != "$old_id" ]; then break; fi
+        sleep 1
+    done
+    [ -n "$new_id" ] && [ "$new_id" != "$old_id" ] || { echo "the router did not restart after the restore on $label"; return 1; }
+    true
+}
+
+rb_err_missing_release() {
+    local tag f out
+    tag="$(rb_tag r17)"
+    f="$FWU_SRV/releases/download/$tag/release.json"
+    mv "$f" "$f.bak" || return 1
+    out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || { mv "$f.bak" "$f"; return 1; }
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { mv "$f.bak" "$f"; echo "rollback_start: $out"; return 1; }
+    rb_download_wait > "$W/rb-missing.json" || { mv "$f.bak" "$f"; return 1; }
+    mv "$f.bak" "$f" || return 1
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'error' and s['error'] == 'release_missing' and s.get('rollback') is True" || { cat "$W/rb-missing.json"; return 1; }
+    r 'test ! -e /tmp/fwupdate/firmware.part && test ! -e /tmp/fwupdate/firmware.bin' ||
+        { echo "a part or image stayed after the missing release.json"; return 1; }
+}
+
+rb_err_wrong_sha() {
+    local tag f out
+    tag="$(rb_tag r16)"
+    f="$FWU_SRV/releases/download/$tag/release.json"
+    cp "$f" "$f.bak" || return 1
+    python3 - "$f" <<'PY' || { mv "$f.bak" "$f"; return 1; }
+import json, sys
+d = json.load(open(sys.argv[1]))
+d['sysupgrade']['sha256'] = '0' * 64
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PY
+    out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || { mv "$f.bak" "$f"; return 1; }
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { mv "$f.bak" "$f"; echo "rollback_start: $out"; return 1; }
+    rb_download_wait > "$W/rb-checksum.json" || { mv "$f.bak" "$f"; return 1; }
+    mv "$f.bak" "$f" || return 1
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'error' and s['error'] == 'checksum' and s.get('rollback') is True" || { cat "$W/rb-checksum.json"; return 1; }
+    r 'test ! -e /tmp/fwupdate/firmware.part && test ! -e /tmp/fwupdate/firmware.bin' ||
+        { echo "a part or image stayed after the checksum error"; return 1; }
+}
+
+rb_err_cancel() {
+    local tag out
+    tag="$(rb_tag r17)"
+    out="$(r 'sh -s' <<EOS
+ubus call luci.fwupdate call '{"method":"rollback_start","args":{"tag":"$tag"}}' > /tmp/rb-start.json
+i=0; seen=0
+while [ "\$i" -lt 400 ]; do
+    if [ -f /tmp/fwupdate/firmware.part ]; then seen=1; break; fi
+    grep -Eq '"state"[[:space:]]*:[[:space:]]*"error"' /tmp/fwupdate/download.json 2>/dev/null && break
+    sleep 0.05
+    i=\$((i+1))
+done
+ubus call luci.fwupdate call '{"method":"rollback_cancel","args":{}}' > /tmp/rb-cancel.json
+echo seen_part=\$seen start=\$(cat /tmp/rb-start.json) cancel=\$(cat /tmp/rb-cancel.json)
+EOS
+)" || return 1
+    printf '%s\n' "$out" > "$W/rb-cancel.txt"
+    printf '%s' "$out" | grep -q 'seen_part=1' || { cat "$W/rb-cancel.txt"; return 1; }
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' || { cat "$W/rb-cancel.txt"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'error' and s['error'] == 'cancelled' and s.get('rollback') is True" || return 1
+    r 'test ! -e /tmp/fwupdate/firmware.part && test ! -e /tmp/fwupdate/firmware.bin && test ! -e /tmp/fwupdate/rollback.pid' ||
+        { echo "files or pid stayed after the cancel"; return 1; }
+    ! r 'pgrep -f "cmd/fwupdate.uc rollback" >/dev/null 2>&1' ||
+        { echo "the rollback download process is still running"; return 1; }
+}
+
+rb_err_module_off() {
+    local out
+    out="$(r 'ubus call luci.fwupdate module "{\"on\":false}"')" || return 1
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' || { echo "module off: $out"; return 1; }
+    out="$(rb_call rollback_start "{\"tag\":\"$(rb_tag r17)\"}")" || return 1
+    printf '%s' "$out" | grep -Eq '"error"[[:space:]]*:[[:space:]]*"off"' || { echo "rollback_start with the module off: $out"; return 1; }
+    r 'test ! -e /tmp/fwupdate/download.json' || { echo "download.json appeared while the module was off"; return 1; }
+    out="$(r 'ubus call luci.fwupdate module "{\"on\":true}"')" || return 1
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' || { echo "module on: $out"; return 1; }
+    rb_wait_check || { echo "check after turning the module on found no rollback list"; return 1; }
+}
+
+rb_target_round() { # <r17|r16>: rollback, target restore, target page back to $FWU_TAG
+    local t="$1" tag out
+    tag="$(rb_tag "$t")"
+    r 'apk add kmod-dummy tree >/dev/null 2>&1; apk info -e kmod-dummy >/dev/null && apk info -e tree >/dev/null' || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/rb-uci-before-$t.txt" || return 1
+    out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || return 1
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { echo "rollback_start $t: $out"; return 1; }
+    rb_download_wait > "$W/rb-download-$t.json" || { echo "rollback download $t did not finish"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s.get('rollback') is True and s['tag'] == '$tag' and s['valid'] is True and s['allow_backup'] is True" || { cat "$W/rb-download-$t.json"; return 1; }
+    doh_reboot_run "rb-$t" "$W/leak-rb-$t.pcap" 600 2 rb_install_call "$tag" || return 1
+    grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' "$W/rb-install.json" || { cat "$W/rb-install.json"; return 1; }
+    [ "$(rb_release)" = "$tag" ] || { echo "the release after the rollback is '$(rb_release)', not $tag"; return 1; }
+    [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] || { echo "the first-boot scripts did not finish on $t"; return 1; }
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/rb-uci-target-$t.txt" || return 1
+    cmp -s "$W/rb-uci-before-$t.txt" "$W/rb-uci-target-$t.txt" ||
+        { echo "the settings changed across the rollback to $t"; diff -u "$W/rb-uci-before-$t.txt" "$W/rb-uci-target-$t.txt" | head -n 20; return 1; }
+    fwu_json /etc/fwupdate/restore.json "s['state'] in ('requested', 'pending', 'waiting') and s['target'] == '$tag'" ||
+        { echo "restore.json on $t after the rollback: $(r 'cat /etc/fwupdate/restore.json 2>/dev/null')"; return 1; }
+    rb_restore_after_flash "$t" || return 1
+    r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' ||
+        { echo "tree or kmod-dummy is not installed on $t: $(r 'apk info -e tree kmod-dummy' 2>&1)"; return 1; }
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' ||
+        { echo "modprobe dummy failed on $t: $(r 'modprobe dummy' 2>&1)"; return 1; }
+    printf 'kmod-dummy on %s: %s\n' "$t" "$(r 'apk info -v kmod-dummy 2>/dev/null | head -n 1')" > "$W/rb-kmod-$t.txt"
+    # the target's own updater offers this release and takes it back with Keep my packages
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG' and s['update'] is True and s['method'] == 'auto'" ||
+        { echo "status on $t: $(r 'cat /tmp/fwupdate/status.json 2>/dev/null' | head -c 400)"; return 1; }
+    r '/usr/libexec/fwupdate download' || return 1
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s['tag'] == '$FWU_TAG'" || return 1
+    doh_reboot_run "rbup-$t" "$W/leak-rbup-$t.pcap" 600 2 rb_upgrade_call || return 1
+    [ "$(rb_release)" = "$FWU_TAG" ] || { echo "the release after the target's update is '$(rb_release)', not $FWU_TAG"; return 1; }
+    fwu_json /etc/fwupdate/restore.json "s['state'] in ('pending', 'waiting') and s['target'] == '$FWU_TAG'" ||
+        { echo "restore.json back on $FWU_TAG: $(r 'cat /etc/fwupdate/restore.json 2>/dev/null')"; return 1; }
+    rb_restore_after_flash "back-$t" || return 1
+    r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' ||
+        { echo "tree or kmod-dummy is not installed after the return from $t: $(r 'apk info -e tree kmod-dummy' 2>&1)"; return 1; }
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' ||
+        { echo "modprobe dummy failed after the return from $t: $(r 'modprobe dummy' 2>&1)"; return 1; }
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/rb-uci-back-$t.txt" || return 1
+    cmp -s "$W/rb-uci-before-$t.txt" "$W/rb-uci-back-$t.txt" ||
+        { echo "the settings changed across the round trip to $t"; diff -u "$W/rb-uci-before-$t.txt" "$W/rb-uci-back-$t.txt" | head -n 20; return 1; }
+}
+
+rb_release_tweak() { # <reset|restore> [release.json]: change the upgrade method of the r17 entry
+    local mode="$1" f="${2:-$FWU_SRV/release.json}"
+    python3 - "$f" "$mode" "$(rb_tag r17)" <<'PY' || return 1
+import json, sys
+p, mode, tag = sys.argv[1:4]
+d = json.load(open(p))
+for r in d.get('releases', []):
+    if r.get('tag') == tag:
+        r['upgrade'] = ('reset' if mode == 'reset' else 'auto')
+json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
+PY
+}
+
+rb_expected_list() {
+    local t out=()
+    for t in r17 r16 r15; do
+        out+=("'$(rb_tag "$t")'")
+        [ "$RB_MIN_TAG" = "$(rb_tag "$t")" ] && break
+    done
+    local IFS=,
+    echo "[${out[*]}]"
+}
+
+rb_list_reset_check() { # a release between installed and target with upgrade reset hides the older target
+    local rc
+    rb_release_tweak reset || return 1
+    r '/usr/libexec/fwupdate check' || { rb_release_tweak restore; return 1; }
+    if fwu_json /tmp/fwupdate/status.json "[r['tag'] for r in s.get('rollback', {}).get('releases', [])] == ['$(rb_tag r17)']"; then
+        rc=0
+    else
+        echo "the list with $(rb_tag r17) upgrade reset: $(r 'cat /tmp/fwupdate/status.json' | head -c 400)"
+        rc=1
+    fi
+    rb_release_tweak restore || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json "[r['tag'] for r in s.get('rollback', {}).get('releases', [])] == $(rb_expected_list)" || rc=1
+    return $rc
+}
+
+rb_list_no_min_check() { # the latest release is R17: older than the installed one, no rollback_min
+    local rc
+    cp "$FWU_SRV/release.json" "$W/rb-release-full.json" || return 1
+    python3 - "$FWU_SRV/release.json" "$FWU_SRV/releases/download/$(rb_tag r17)/release.json" "$(rb_tag r14)" <<'PY' || return 1
+import json, sys
+p, r17, below = sys.argv[1:4]
+full = json.load(open(p))
+d = json.load(open(r17))
+assert 'rollback_min' not in d, d
+d['releases'] = [e for e in full['releases'] if e['tag'].startswith('v25.12.6-') and e['tag'] != below]
+d['releases'].append({'tag': below, 'date': '2026-12-01T12:00:00Z', 'url': '', 'upgrade': 'auto', 'changes': []})
+json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
+PY
+    r '/usr/libexec/fwupdate check'
+    if fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$(rb_tag r17)' and s['update'] is False and [r['tag'] for r in s.get('rollback', {}).get('releases', [])] == ['$(rb_tag r17)', '$(rb_tag r16)', '$(rb_tag r15)']"; then
+        rc=0
+    else
+        echo "the list with $(rb_tag r17) as the latest release: $(r 'cat /tmp/fwupdate/status.json' | head -c 800)"
+        rc=1
+    fi
+    mv "$W/rb-release-full.json" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    return $rc
+}
+
+RB_PKG_DIR="$W/rb-updater"
+rb_build_updater_pkg() {
+    local d="$RB_PKG_DIR"
+    [ -x "$SELF_USIGN" ] || { echo "missing usign at $SELF_USIGN"; return 1; }
+    rm -rf "$d" || return 1
+    mkdir -p "$d" || return 1
+    chmod 700 "$d"
+    (umask 077; "$SELF_USIGN" -G -p "$d/pub" -s "$d/sec" -c "QEMU bench rollback key") || return 1
+    python3 .github/scripts/fwupdate-updater.py --src package/ax3200/luci-app-fwupdate \
+        --config ax3200.config --tag "$FWU_TAG" --out "$d/fwupdate-$FWU_TAG.tar.gz" \
+        --sign-key "$d/sec" --verify-keys "$(tail -n 1 "$d/pub")" \
+        --usign "$SELF_USIGN" || return 1
+    self_serve_pkg "$FWU_TAG" "$d/fwupdate-$FWU_TAG.tar.gz" || return 1
+}
+
+rb_install_bench_key() {
+    local fp
+    fp="$("$SELF_USIGN" -F -p "$RB_PKG_DIR/pub")" || return 1
+    r "mkdir -p /usr/share/fwupdate/keys && cat > /usr/share/fwupdate/keys/$fp" < "$RB_PKG_DIR/pub"
+}
+
+rb_uci_dump() {
+    r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done'
+}
+
+rb_rollback_install_and_boot() { # <prefix> <tag>: from the current guest, roll back and wait for the target boot
+    local prefix="$1" tag="$2" out
+    r '/usr/libexec/fwupdate check' || return 1
+    out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || return 1
+    printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { echo "rollback_start $tag: $out"; return 1; }
+    rb_download_wait > "$W/rb-download-$prefix.json" || { echo "the rollback download of $tag did not finish"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s.get('rollback') is True and s['tag'] == '$tag' and s['valid'] is True and s['allow_backup'] is True" || { cat "$W/rb-download-$prefix.json"; return 1; }
+    doh_reboot_run "$prefix" "$W/leak-$prefix.pcap" 600 2 rb_install_call "$tag" || return 1
+    grep -Eq '"result"[[:space:]]*:[[:space:]]*"ok"' "$W/rb-install.json" || { cat "$W/rb-install.json"; return 1; }
+    [ "$(rb_release)" = "$tag" ] || { echo "the release after the rollback is '$(rb_release)', not $tag"; return 1; }
+}
+
+rb_r17_package_round() { # R17 twin running R18's updater package: rollback to r16, then r16's page back
+    local tag17 tag16 out
+    tag17="$(rb_tag r17)"
+    tag16="$(rb_tag r16)"
+    # boot the R17 twin with R18's rollback, packages kept
+    r 'apk add kmod-dummy tree >/dev/null 2>&1; apk info -e tree >/dev/null' || return 1
+    rb_uci_dump > "$W/rb-uci-r17p-before.txt" || return 1
+    rb_rollback_install_and_boot rb-r17p "$tag17" || return 1
+    rb_restore_after_flash r17p || return 1
+    r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' ||
+        { echo "tree or kmod-dummy is not installed on the R17 twin: $(r 'apk info -e tree kmod-dummy' 2>&1)"; return 1; }
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' || { echo "modprobe dummy failed on the R17 twin"; return 1; }
+    # serve R18's updater package as the latest release; R17's core takes it
+    rb_build_updater_pkg || return 1
+    rb_install_bench_key || return 1
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$RB_PKG_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    rb_prepare_targets || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    r '/usr/libexec/fwupdate updater status' > "$W/rb-r17p-updater.json" || return 1
+    python3 - "$W/rb-r17p-updater.json" "$FWU_TAG" <<'PY' || { echo "updater status: $(cat "$W/rb-r17p-updater.json")"; return 1; }
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s.get('active') == sys.argv[2], s
+PY
+    # without rollback_min in the latest release.json the lowest target built into the code applies
+    python3 - "$FWU_SRV/release.json" <<'PY' || return 1
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop('rollback_min', None)
+json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
+PY
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json "[r['tag'] for r in s.get('rollback', {}).get('releases', [])] == ['$tag16', '$(rb_tag r15)']" ||
+        { echo "status on R17 with the R18 package (no rollback_min): $(r 'cat /tmp/fwupdate/status.json' | head -c 500)"; return 1; }
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$RB_PKG_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
+    rb_prepare_targets || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    rb_uci_dump > "$W/rb-uci-r17p16-before.txt" || return 1
+    rb_rollback_install_and_boot rb-r17p16 "$tag16" || return 1
+    rb_uci_dump > "$W/rb-uci-r17p16-target.txt" || return 1
+    cmp -s "$W/rb-uci-r17p16-before.txt" "$W/rb-uci-r17p16-target.txt" ||
+        { echo "the settings changed across the rollback on the R17 twin"; diff -u "$W/rb-uci-r17p16-before.txt" "$W/rb-uci-r17p16-target.txt" | head -n 20; return 1; }
+    fwu_json /etc/fwupdate/restore.json "s['state'] in ('requested', 'pending', 'waiting') and s['target'] == '$tag16'" || return 1
+    rb_restore_after_flash r17p16 || return 1
+    r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' || return 1
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG' and s['update'] is True and s['method'] == 'auto'" || return 1
+    r '/usr/libexec/fwupdate download' || return 1
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s['tag'] == '$FWU_TAG'" || return 1
+    doh_reboot_run rbup-r17p "$W/leak-rbup-r17p.pcap" 600 2 rb_upgrade_call || return 1
+    [ "$(rb_release)" = "$FWU_TAG" ] || { echo "the release after the return from the R17 twin is '$(rb_release)'"; return 1; }
+    rb_restore_after_flash back-r17p || return 1
+    r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' || return 1
+    r 'modprobe dummy && grep -q "^dummy " /proc/modules' || return 1
+    rb_uci_dump > "$W/rb-uci-r17p16-back.txt" || return 1
+    cmp -s "$W/rb-uci-r17p-before.txt" "$W/rb-uci-r17p16-back.txt" ||
+        { echo "the settings changed across the R17 twin round trip"; diff -u "$W/rb-uci-r17p-before.txt" "$W/rb-uci-r17p16-back.txt" | head -n 20; return 1; }
+    fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || return 1
+    rb_prepare_targets || return 1
+}
+
+test_rollback_group() {
+    local t out expected miss
+    group_start
+    section "Rollback to earlier releases"
+    if [ "$FWU_UPDATE_DONE" != 1 ]; then
+        skip "rollback to earlier releases" "the update group did not end with the router on $FWU_TAG and the packages restored"
+        group_done Rollback
+        return
+    fi
+    miss="$(rb_missing_fixtures)"
+    if [ -n "$miss" ]; then
+        skip "rollback to earlier releases" "missing fixtures: $miss"
+        group_done Rollback
+        return
+    fi
+    if [ -z "$FWU_REPO_URLS" ] && ! fwu_repos; then
+        result "FAIL  the served package repositories for the rollback group"
+        FAILS=$((FAILS + 1)); group_done Rollback; return
+    fi
+    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! rb_prepare_targets || ! rb_prepare_kmods || ! fwu_serve; then
+        result "FAIL  the release server with the rollback targets starts"
+        FAILS=$((FAILS + 1)); fwu_stop; group_done Rollback; return
+    fi
+    result "PASS  the release server starts with release.json (rollback_min and the older releases), the target images and the target-kernel kmod repositories"
+    r '/usr/libexec/fwupdate check' || { FAILS=$((FAILS + 1)); fwu_stop; group_done Rollback; return; }
+    expected="$(rb_expected_list)"
+    if fwu_json /tmp/fwupdate/status.json "s.get('rollback', {}).get('releases') and [r['tag'] for r in s['rollback']['releases']] == $expected"; then
+        result "PASS  the rollback list offers only the older releases from release.json (newest first, within rollback_min)"
+    else
+        result "FAIL  the rollback list offers only the older releases from release.json (newest first, within rollback_min)"
+        FAILS=$((FAILS + 1))
+        printf '      status: %s\n' "$(r 'cat /tmp/fwupdate/status.json 2>/dev/null' | head -c 500)" | tee -a "$RESULTS"
+    fi
+    check "a reset between the installed release and the target hides the targets behind it" rb_list_reset_check
+    check "with $(rb_tag r17) as the latest release and no rollback_min the list still ends at $(rb_tag r15)" rb_list_no_min_check
+    check "the target's release.json missing fails with release_missing and leaves no files" rb_err_missing_release
+    check "a wrong SHA-256 of the target image fails with checksum and leaves no image" rb_err_wrong_sha
+    check "a cancel during the download stops it, leaves no part or image and no process" rb_err_cancel
+    check "with the module off rollback_start answers off; turning it on restores the list" rb_err_module_off
+    check "the guest reads the target-kernel kmod-dummy repositories next to the current one" rb_guest_kmod_repos
+    for t in $RB_TARGETS; do
+        if out="$(rb_target_round "$t" 2>&1)"; then
+            result "PASS  rollback to $(rb_tag "$t") with the settings and packages kept; the target restores them and its own page takes the router back to $FWU_TAG with the packages"
+        else
+            result "FAIL  rollback to $(rb_tag "$t") with the settings and packages kept; the target restores them and its own page takes the router back to $FWU_TAG with the packages"
+            printf '%s\n' "$out" | tail -n 10 | sed 's/^/      /' | tee -a "$RESULTS"
+            FAILS=$((FAILS + 1))
+        fi
+        [ -f "$W/rb-restore-$t.json" ] && info "restore on $(rb_tag "$t"): $(tr '\n' ' ' < "$W/rb-restore-$t.json" | head -c 300)"
+        [ -f "$W/rb-kmod-$t.txt" ] && info "$(cat "$W/rb-kmod-$t.txt")"
+        r 'rm -f /tmp/fwupdate/download.json /tmp/fwupdate/firmware.bin /tmp/fwupdate/firmware.part' >/dev/null 2>&1 || true
+    done
+    if out="$(rb_r17_package_round 2>&1)"; then
+        result "PASS  the R17 twin running R18's updater package (without rollback_min) rolls back to $(rb_tag r16) with the settings and packages kept; $(rb_tag r16)'s own page returns to $FWU_TAG with the packages"
+    else
+        result "FAIL  the R17 twin running R18's updater package (without rollback_min) rolls back to $(rb_tag r16) with the settings and packages kept; $(rb_tag r16)'s own page returns to $FWU_TAG with the packages"
+        printf '%s\n' "$out" | tail -n 10 | sed 's/^/      /' | tee -a "$RESULTS"
+        FAILS=$((FAILS + 1))
+    fi
+    [ -f "$W/rb-r17p-updater.json" ] && info "R17 updater status: $(tr '\n' ' ' < "$W/rb-r17p-updater.json" | head -c 300)"
+    [ -f "$W/rb-restore-r17p.json" ] && info "restore on the R17 twin: $(tr '\n' ' ' < "$W/rb-restore-r17p.json" | head -c 300)"
+    r 'rm -f /tmp/fwupdate/download.json /tmp/fwupdate/firmware.bin /tmp/fwupdate/firmware.part' >/dev/null 2>&1 || true
+    # the downgrade group starts from the guest as the update group left it: sysupgrade keeps
+    # the repository list but not the extra signing key, so drop both target-kernel repos
+    r "sed -i '/rollback-kmods/d' /etc/apk/repositories.d/customfeeds.list 2>/dev/null || true
+       rm -f /etc/apk/keys/rollback-kmods.pem
+       apk update >/dev/null 2>&1" >/dev/null 2>&1 || true
+    fwu_stop
+    group_done Rollback
+}
+
 # --- UI mode (--ui): instead of the checks, keep the twin up with the release server, as the
 # update group leaves it, and forward the guest's LuCI to TCP 127.0.0.1:18080 of the bench's own
 # (the container's) network namespace, so the page opens in a browser through a tunnel. $W/ui.txt
@@ -3518,7 +4034,7 @@ ui_run() {
         fwu_stop
         return 1
     fi
-    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_prev_serve || ! fwu_serve; then
+    if ! fwu_release "$FWU_TAG" "$FWU_SRV/release.json" || ! fwu_prev_serve || ! rb_prepare_targets || ! fwu_serve; then
         result "FAIL  the release server with release.json and the package repositories starts"
         FAILS=$((FAILS + 1))
         fwu_stop
@@ -4009,6 +4525,7 @@ if [ "$SOURCE" = local ]; then
     if group_selected update; then test_update_group; fi
     if group_selected self; then test_self_group; fi
     if group_selected onoff; then test_onoff_group; fi
+    if group_selected rollback; then test_rollback_group; fi
     if group_selected downgrade; then test_downgrade_group; fi
 else
     skip "function groups" "they test the fork's packages and defaults, which the official image lacks"
@@ -4016,7 +4533,7 @@ fi
 
 if [ "$GROUP_ROLE" = 1 ]; then
     last_group=""
-    for g in pppoe wifi l2tp doh update self onoff downgrade; do
+    for g in pppoe wifi l2tp doh update self onoff rollback downgrade; do
         group_selected "$g" && last_group="$g"
     done
     section "Boot log summary"

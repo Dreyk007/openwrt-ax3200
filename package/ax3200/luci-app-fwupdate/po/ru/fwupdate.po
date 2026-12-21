@@ -31,6 +31,9 @@ msgstr "После каждого включения роутера и зате�
 msgid "After installing your packages the router restarts once."
 msgstr "После установки пакетов роутер один раз перезагрузится."
 
+msgid "After the rollback, %s will offer the update to %s again; you can skip it on the update page."
+msgstr "После отката версия %s снова предложит обновление до %s; его можно пропустить на странице обновлений."
+
 msgid "Attempts: %d, the last at %s."
 msgstr "Попыток: %d, последняя — %s."
 
@@ -73,6 +76,9 @@ msgstr "Не удалось снова удалить"
 msgid "Details"
 msgstr "Подробнее"
 
+msgid "Do not unplug the router while it installs the firmware."
+msgstr "Не отключайте роутер от питания, пока он устанавливает прошивку."
+
 msgid "Do not unplug the router while it installs the update."
 msgstr "Не отключайте роутер от питания, пока устанавливается обновление."
 
@@ -81,6 +87,9 @@ msgstr "Скачать резервную копию настроек"
 
 msgid "Downloading the update"
 msgstr "Загрузка обновления"
+
+msgid "Downloading version %s"
+msgstr "Загрузка версии %s"
 
 msgid "Downloading: %s of %s MB"
 msgstr "Загружено %s из %s МБ"
@@ -123,6 +132,9 @@ msgstr "Установлены не из репозитория (файлом и
 
 msgid "Installed not from a repository (from a file or by a script), to be installed again by hand"
 msgstr "Установлены не из репозитория (файлом или скриптом), их нужно будет установить заново вручную"
+
+msgid "Installing the firmware"
+msgstr "Установка прошивки"
 
 msgid "Installing the update"
 msgstr "Установка обновления"
@@ -184,6 +196,9 @@ msgstr "Уведомление на странице «Обзор»"
 msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
 msgstr "Выключено: роутер не ищет релизы сборки, ничего не скачивает и не запускает код обновлений. Прошивку тогда можно обновить только вручную."
 
+msgid "Once the router is online after the rollback, it installs your packages again."
+msgstr "Как только роутер подключится к интернету после отката, он снова установит ваши пакеты."
+
 msgid "Once the router is online after the update, it installs your packages again."
 msgstr "Когда после обновления появится интернет, роутер снова установит ваши пакеты."
 
@@ -196,6 +211,9 @@ msgstr "Пакеты, установленные не из репозитори�
 msgid "Packages installed not from a repository have to be installed again by hand."
 msgstr "Пакеты, установленные не из репозитория, нужно установить заново вручную."
 
+msgid "Pick an earlier release. The settings are kept and your packages are installed again after the rollback."
+msgstr "Выберите более старый выпуск. Настройки сохраняются, ваши пакеты после отката устанавливаются снова."
+
 msgid "Release"
 msgstr "Версия"
 
@@ -204,6 +222,15 @@ msgstr "Заменены"
 
 msgid "Restarting the router"
 msgstr "Перезагрузка роутера"
+
+msgid "Roll back to %s"
+msgstr "Вернуться к версии %s"
+
+msgid "Roll back to an earlier version"
+msgstr "Вернуться на предыдущую версию"
+
+msgid "Roll back to an earlier version…"
+msgstr "Вернуться на предыдущую версию…"
 
 msgid "Services switched off again"
 msgstr "Снова выключены службы"
@@ -250,6 +277,9 @@ msgstr "Загрузка не удалась: не удалось провери
 msgid "The download stopped. Try again."
 msgstr "Загрузка прервалась. Попробуйте ещё раз."
 
+msgid "The download was cancelled."
+msgstr "Загрузка отменена."
+
 msgid "The downloaded file is damaged. Try again."
 msgstr "Загруженный файл повреждён. Попробуйте ещё раз."
 
@@ -265,6 +295,9 @@ msgstr "Пакеты изменили файлы настроек: %s. Преж�
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Обновить сейчас» ещё раз."
 
+msgid "The rollback could not be started. Try again."
+msgstr "Не удалось начать возврат к предыдущей версии. Попробуйте ещё раз."
+
 msgid "The router did not answer again. Check it and reload this page."
 msgstr "Роутер так и не ответил. Проверьте его и перезагрузите эту страницу."
 
@@ -276,6 +309,9 @@ msgstr "Роутер не начал установку обновления. Н
 
 msgid "The router does not accept this firmware file."
 msgstr "Роутер не принимает этот файл прошивки."
+
+msgid "The router is installing the firmware. Do not unplug it."
+msgstr "Роутер устанавливает прошивку. Не отключайте его от питания."
 
 msgid "The router is installing the update. Do not unplug it."
 msgstr "Роутер устанавливает обновление. Не отключайте его от питания."
@@ -312,6 +348,12 @@ msgstr "Эта прошивка собрана локально, поэтому 
 
 msgid "This is the latest release: %s."
 msgstr "Обновлений нет: %s — последняя версия."
+
+msgid "This release cannot be installed from the page: it has no release information."
+msgstr "Этот выпуск нельзя установить со страницы: для него нет описания выпуска."
+
+msgid "This release cannot be rolled back to from the current firmware."
+msgstr "На этот выпуск нельзя вернуться с текущей прошивки."
 
 msgid "This release has to be installed manually."
 msgstr "Эту версию нужно установить вручную."
@@ -453,4 +495,3 @@ msgstr "не удалось проверить защищённое соедин
 
 msgid "☕ Enjoying this build?"
 msgstr "☕ Нравится сборка?"
-

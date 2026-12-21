@@ -19,6 +19,18 @@ const callPackagesSave = rpc.declare({ object: 'luci.fwupdate', method: 'package
 const callPackagesRetry = rpc.declare({ object: 'luci.fwupdate', method: 'packages_retry' });
 const callPackagesCancel = rpc.declare({ object: 'luci.fwupdate', method: 'packages_cancel' });
 const callPackagesDismiss = rpc.declare({ object: 'luci.fwupdate', method: 'packages_dismiss' });
+const callFwRpc = rpc.declare({ object: 'luci.fwupdate', method: 'call', params: [ 'method', 'args' ] });
+
+/* the rollback rpc methods of the updater code, through the core's call {method, args} */
+function callRollbackStart(tag) {
+	return callFwRpc('rollback_start', { tag: tag });
+}
+function callRollbackCancel() {
+	return callFwRpc('rollback_cancel', {});
+}
+function callRollbackInstall(tag, packages) {
+	return callFwRpc('rollback_install', { tag: tag, packages: !!packages });
+}
 
 /* the page checks again when it opens and the last successful check is older than this (seconds) */
 const CHECK_AGE = 3600;
@@ -105,6 +117,9 @@ function downloadError(dl) {
 	case 'no_release': return _('Check for updates first.');
 	case 'changed': return _('The release information changed after the last check. The page shows it now: look through it and click "Update now" again.');
 	case 'release': return _('The download failed: the release information could not be read.');
+	case 'release_missing': return _('This release cannot be installed from the page: it has no release information.');
+	case 'cancelled': return _('The download was cancelled.');
+	case 'not_allowed': return _('This release cannot be rolled back to from the current firmware.');
 	default: return dl.error || _('Unknown error');
 	}
 }
@@ -393,7 +408,8 @@ function createRestoreModal(onChange) {
 return baseclass.extend({
 	callStatus, callModule, callCheck, callDownload, callUpgrade,
 	callSkip, callAsuOff, callPackages, callPackagesSave,
-	callPackagesRetry, callPackagesCancel, callPackagesDismiss, CHECK_AGE,
+	callPackagesRetry, callPackagesCancel, callPackagesDismiss,
+	callRollbackStart, callRollbackCancel, callRollbackInstall, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
 	names, downloadError, rebootPending, feature, supportLine,

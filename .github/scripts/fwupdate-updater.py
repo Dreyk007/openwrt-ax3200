@@ -244,7 +244,7 @@ def sha256_hex(data):
 def collect_files(src, packages_on):
     files = {}
     ucode = src / 'root/usr/share/ucode/fwupdate'
-    mods = ['common', 'build', 'fetch', 'release', 'image', 'cli_fwupdate']
+    mods = ['common', 'build', 'fetch', 'rollback', 'release', 'image', 'cli_fwupdate']
     if packages_on:
         mods += ['packages', 'cli_packages']
     for name in mods:

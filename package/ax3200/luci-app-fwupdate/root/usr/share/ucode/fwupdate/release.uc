@@ -12,6 +12,7 @@ import { cursor } from 'uci';
 import { log, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON } from 'fwupdate.common';
 import { installed, github, tag_key, later } from 'fwupdate.build';
 import { fetch, detail } from 'fwupdate.fetch';
+import { rollback_info } from 'fwupdate.rollback';
 
 const METHODS = [ 'auto', 'reset', 'manual' ];
 
@@ -65,7 +66,7 @@ export function check(tmp) {
 
 	if (err || !valid_release(rel, prefix)) {
 		// keep what the last successful check found
-		for (let k in [ 'latest', 'local', 'update', 'method', 'releases', 'success', 'support' ])
+		for (let k in [ 'latest', 'local', 'update', 'method', 'releases', 'success', 'support', 'rollback' ])
 			if (k in old)
 				st[k] = old[k];
 		const st_err = (err == 'stalled') ? 'network' : (err == 'space') ? 'response' : err;
@@ -102,6 +103,7 @@ export function check(tmp) {
 		tag: rel.tag, version: rel.version, number: rel.number, date: rel.date, url: rel.url,
 		sysupgrade: rel.sysupgrade
 	};
+	st.rollback = rollback_info(rel, st.installed);
 	st.releases = map(pending, (r) => ({
 		tag: r.tag, date: r.date, url: r.url, upgrade: method(r), note: r.note, note_url: r.note_url,
 		changes: filter(r.changes || [], (c) => type(c) == 'object' && type(c.subject) == 'string')
@@ -112,7 +114,7 @@ export function check(tmp) {
 
 	// an image downloaded for another release, or another image of it, is of no use any more
 	const dl = read_json(DOWNLOAD);
-	if (dl && (dl.tag != rel.tag || (dl.sha256 && dl.sha256 != rel.sysupgrade.sha256))) {
+	if (dl && !dl.rollback && (dl.tag != rel.tag || (dl.sha256 && dl.sha256 != rel.sysupgrade.sha256))) {
 		unlink(IMAGE);
 		unlink(PART);
 		unlink(DOWNLOAD);

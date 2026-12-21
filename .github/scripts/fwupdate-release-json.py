@@ -58,6 +58,9 @@ def main():
                         'not given: no support field')
     p.add_argument('--updater', default=None,
                    help='the updater package fwupdate-<tag>.tar.gz of this release')
+    p.add_argument('--min-target', default='',
+                   help='lowest release tag rollback on the router offers (rollback_min in '
+                        'release.json); empty: no field')
     a = p.parse_args()
 
     if not re.fullmatch(TAG_ID_RE, a.id):
@@ -66,6 +69,8 @@ def main():
     m = tag_re.match(a.tag)
     if not m:
         sys.exit(f'unexpected tag {a.tag!r} for id {a.id!r}')
+    if a.min_target and not tag_re.fullmatch(a.min_target):
+        sys.exit(f'unexpected min-target {a.min_target!r}')
     if a.upgrade != 'auto' and not (a.note_en.strip() and a.note_ru.strip()):
         sys.exit(f'upgrade={a.upgrade} needs an English and a Russian note')
     if (a.support_url is not None and a.support_url != '' and
@@ -120,6 +125,8 @@ def main():
         }
     if a.support_url is not None:
         info['support'] = {'url': a.support_url}
+    if a.min_target:
+        info['rollback_min'] = a.min_target
     json.dump(info, sys.stdout, ensure_ascii=False, indent=1)
     sys.stdout.write('\n')
 

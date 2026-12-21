@@ -11,9 +11,13 @@ import { check } from 'fwupdate.release';
 import { download } from 'fwupdate.image';
 import { run, read_json, q, DIR, ETC } from 'fwupdate.common';
 import { installed } from 'fwupdate.build';
+import { rollback_download, rollback_start, rollback_cancel, rollback_install } from 'fwupdate.rollback';
 
-// methods that the rpc command answers besides the plugin's own; the built-in code knows none
+// methods that the rpc command answers besides the plugin's own
 const rpc_methods = {};
+rpc_methods.rollback_start = (args) => rollback_start(args.tag || '');
+rpc_methods.rollback_cancel = () => rollback_cancel();
+rpc_methods.rollback_install = (args) => rollback_install(args);
 
 function self_root() {
 	const s = (type(SCRIPT_NAME) == 'string') ? SCRIPT_NAME : '';
@@ -76,11 +80,13 @@ export function main(args) {
 		return download();
 	case 'selftest':
 		return selftest();
+	case 'rollback':
+		return rollback_download(args[1] || '');
 	case 'rpc':
 		print(sprintf('%J\n', rpc(args[1] || '', args[2] || '')));
 		return 0;
 	default:
-		warn('usage: fwupdate check|download|selftest|rpc <method> <json>\n');
+		warn('usage: fwupdate check|download|selftest|rpc <method> <json>|rollback <tag>\n');
 		return 1;
 	}
 };
