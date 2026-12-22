@@ -102,6 +102,11 @@ function names(list) {
 	return list.map(function(p) { return (typeof p == 'string') ? p : p.name; }).join(', ');
 }
 
+/* the buttons at the end of a dialog: a gap between them, also when they wrap on a phone */
+function dialogButtons(buttons) {
+	return E('div', { 'class': 'right', 'style': 'display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.6em' }, buttons);
+}
+
 function downloadError(dl) {
 	switch (dl.error) {
 	case 'space': return _('There is not enough free memory for the update.');
@@ -257,6 +262,27 @@ function attemptsText(pk) {
 		((pk.next && pk.phase != 'connecting') ? ' ' + _('The next one at about %s.').format(fmtClock(pk.next)) : '');
 }
 
+/*
+ * The look of a notification of this package. Footstrap draws every button in a notification
+ * plain: give the action button the look of the theme's action buttons, taken from one drawn
+ * outside of it. Bootstrap sets the action button's background as a gradient image, so copy the
+ * background image too. On a phone LuCI keeps a column free for its Dismiss button: move that
+ * below the text, which then has the whole width.
+ */
+function notificationStyle(id) {
+	if (document.getElementById(id + '-style'))
+		return;
+	const probe = E('button', { 'class': 'btn cbi-button cbi-button-action', 'style': 'position:absolute; visibility:hidden' });
+	(document.querySelector('#maincontent') || document.body).appendChild(probe);
+	const c = getComputedStyle(probe);
+	const css = '#%s .cbi-button-action { background:%s; background-image:%s; color:%s; border-color:%s; text-decoration:none }'
+		.format(id, c.backgroundColor, c.backgroundImage, c.color, c.borderColor) +
+		' #%s .cbi-button-action:hover { filter:brightness(1.12) }'.format(id) +
+		' @media (max-width:700px) { #%s { flex-wrap:wrap } #%s > div:first-child { flex:1 1 100%% !important; min-width:0 } }'.format(id, id);
+	probe.parentNode.removeChild(probe);
+	document.head.appendChild(E('style', { 'id': id + '-style' }, css));
+}
+
 /* the buttons of the warning: they call the rpc and then onChange (to refresh the status) */
 function waitingButtons(onChange) {
 	const run = function(btn, fn) {
@@ -274,14 +300,23 @@ function waitingButtons(onChange) {
 		}, _('Try again now')),
 		E('button', {
 			'class': 'btn cbi-button',
-			'click': function(ev) { return run(ev.currentTarget, callPackagesCancel); }
-		}, _('Cancel'))
+			'click': function(ev) { return run(ev.currentTarget, installLater); }
+		}, _('Install later'))
 	];
+}
+
+/* takes the restore back; the packages are installed from the update page when the user wants */
+function installLater() {
+	return callPackagesCancel().then(function(res) {
+		if (!document.getElementById('fwupdate-packages'))
+			ui.addTimeLimitedNotification(null, E('p', _('You can install your packages later on the update page.')), 8000, 'info');
+		return res;
+	});
 }
 
 /* the warning text: one string on every page */
 function waitingText() {
-	return _('No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click "Cancel" and install the packages later with the "Try again" button.');
+	return _('No internet: your packages are not installed yet. Once it is back, the router installs them itself and restarts once; LuCI is locked meanwhile.');
 }
 
 /* the content of the warning box: the text, the connection check while an attempt runs, the
@@ -365,15 +400,15 @@ function createRestoreModal(onChange) {
 				'class': 'btn cbi-button',
 				'click': function() {
 					cancel.disabled = true;
-					return callPackagesCancel().then(function() {
+					return installLater().then(function() {
 						if (onChange)
 							return onChange();
 					}, function() {
 						cancel.disabled = false;
 					});
 				}
-			}, _('Cancel'));
-			ui.showModal(_('Your packages after the update'), [
+			}, _('Install later'));
+			ui.showModal(_('Your packages'), [
 				text,
 				note,
 				E('div', { 'class': 'right' }, cancel)
@@ -412,7 +447,7 @@ return baseclass.extend({
 	callRollbackStart, callRollbackCancel, callRollbackInstall, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
-	names, downloadError, rebootPending, feature, supportLine,
+	names, dialogButtons, downloadError, rebootPending, feature, supportLine,
 	waitForRestart, updatePageUrl, showWaitError, restoreStep, createRestoreModal,
-	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox
+	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox, notificationStyle
 });

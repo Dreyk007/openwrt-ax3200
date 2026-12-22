@@ -31,9 +31,6 @@ msgstr "После каждого включения роутера и зате�
 msgid "After installing your packages the router restarts once."
 msgstr "После установки пакетов роутер один раз перезагрузится."
 
-msgid "After the rollback, %s will offer the update to %s again; you can skip it on the update page."
-msgstr "После отката версия %s снова предложит обновление до %s; его можно пропустить на странице обновлений."
-
 msgid "Attempts: %d, the last at %s."
 msgstr "Попыток: %d, последняя — %s."
 
@@ -115,8 +112,17 @@ msgstr "Доступ к проверке обновлений прошивки"
 msgid "Hide"
 msgstr "Скрыть"
 
+msgid "If you turn it off, the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
+msgstr "Если выключить, роутер не будет искать новые версии сборки, ничего не скачает и не запустит код обновлений. Прошивку тогда можно обновить только вручную."
+
 msgid "Install"
 msgstr "Установить"
+
+msgid "Install later"
+msgstr "Установить позже"
+
+msgid "Install now"
+msgstr "Установить сейчас"
 
 msgid "Installed again"
 msgstr "Снова установлены"
@@ -144,6 +150,9 @@ msgstr "Устанавливаются ваши пакеты…"
 
 msgid "Instructions"
 msgstr "Инструкция"
+
+msgid "Instructions for %s"
+msgstr "Инструкция для %s"
 
 msgid "Interval"
 msgstr "Интервал"
@@ -175,14 +184,17 @@ msgstr "Новая версия: %s"
 msgid "New releases of this build are published on GitHub. The router looks for them and can install them from this page."
 msgstr "Новые версии этой сборки публикуются на GitHub. Роутер сам их находит, а установить их можно на этой странице."
 
-msgid "No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click \"Cancel\" and install the packages later with the \"Try again\" button."
-msgstr "Нет интернета: ваши пакеты пока не установлены. Как только роутер подключится к интернету, он сам их установит и один раз перезагрузится; на время установки эта страница будет заблокирована. Если вы сейчас настраиваете подключение и не хотите перезагрузки посреди работы, нажмите «Отмена» и установите пакеты позже кнопкой «Повторить»."
+msgid "No internet: your packages are not installed yet. Once it is back, the router installs them itself and restarts once; LuCI is locked meanwhile."
+msgstr "Нет интернета, ваши пакеты пока не установлены. Когда он появится, роутер сам их установит и один раз перезагрузится; LuCI на это время блокируется."
 
 msgid "No list of changes."
 msgstr "Список изменений не указан."
 
-msgid "Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards."
-msgstr "После последнего обновления ещё не все ваши пакеты установлены заново: %s. Выключение остановит это, установите их потом вручную."
+msgid "No updates: the installed version is newer than the latest published release, %s."
+msgstr "Обновлений нет: установленная версия новее последней опубликованной, %s."
+
+msgid "Not all of your packages have been installed again: %s. Turning off stops this; install them by hand afterwards."
+msgstr "Ещё не все ваши пакеты установлены заново: %s. Выключение остановит это, установите их потом вручную."
 
 msgid "Not installed"
 msgstr "Не установлены"
@@ -194,25 +206,19 @@ msgid "Notice on the Overview page"
 msgstr "Уведомление на странице «Обзор»"
 
 msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
-msgstr "Выключено: роутер не ищет релизы сборки, ничего не скачивает и не запускает код обновлений. Прошивку тогда можно обновить только вручную."
-
-msgid "Once the router is online after the rollback, it installs your packages again."
-msgstr "Как только роутер подключится к интернету после отката, он снова установит ваши пакеты."
+msgstr "Выключено: роутер не ищет новые версии сборки, ничего не скачивает и не запускает код обновлений. Прошивку тогда можно обновить только вручную."
 
 msgid "Once the router is online after the update, it installs your packages again."
 msgstr "Когда после обновления появится интернет, роутер снова установит ваши пакеты."
+
+msgid "Once the router is online, it installs your packages again and then restarts once more."
+msgstr "Ваши пакеты роутер установит снова, когда подключится к интернету, и после этого ещё раз перезагрузится."
 
 msgid "Open the update page"
 msgstr "Открыть страницу обновления"
 
 msgid "Packages installed not from a repository (from a file or by a script) are not installed again"
 msgstr "Пакеты, установленные не из репозитория (файлом или скриптом), сами не установятся"
-
-msgid "Packages installed not from a repository have to be installed again by hand."
-msgstr "Пакеты, установленные не из репозитория, нужно установить заново вручную."
-
-msgid "Pick an earlier release. The settings are kept and your packages are installed again after the rollback."
-msgstr "Выберите более старый выпуск. Настройки сохраняются, ваши пакеты после отката устанавливаются снова."
 
 msgid "Release"
 msgstr "Версия"
@@ -223,14 +229,17 @@ msgstr "Заменены"
 msgid "Restarting the router"
 msgstr "Перезагрузка роутера"
 
+msgid "Roll back"
+msgstr "Вернуться"
+
 msgid "Roll back to %s"
 msgstr "Вернуться к версии %s"
 
 msgid "Roll back to an earlier version"
-msgstr "Вернуться на предыдущую версию"
+msgstr "Вернуться на более раннюю версию"
 
 msgid "Roll back to an earlier version…"
-msgstr "Вернуться на предыдущую версию…"
+msgstr "Вернуться на более раннюю версию…"
 
 msgid "Services switched off again"
 msgstr "Снова выключены службы"
@@ -247,17 +256,17 @@ msgstr "Показывает уведомление на странице «Об
 msgid "Skip this release"
 msgstr "Пропустить эту версию"
 
-msgid "Some of your packages could not be installed after the update."
-msgstr "После обновления часть ваших пакетов установить не удалось."
-
 msgid "Some of your packages could not be installed."
 msgstr "Часть ваших пакетов установить не удалось."
 
 msgid "Support the project"
 msgstr "Поддержать проект"
 
-msgid "System → Backup / Flash Firmware"
-msgstr "Система → Восстановление / Обновление"
+msgid "System -> Backup / Flash Firmware"
+msgstr "Система -> Восстановление / Обновление"
+
+msgid "The build updates module is turned off completely: the router does not look for new releases."
+msgstr "Модуль обновлений сборки полностью отключится: роутер не будет выполнять поиск новых версий."
 
 msgid "The download failed: GitHub returned an error."
 msgstr "Загрузка не удалась: GitHub вернул ошибку."
@@ -283,6 +292,9 @@ msgstr "Загрузка отменена."
 msgid "The downloaded file is damaged. Try again."
 msgstr "Загруженный файл повреждён. Попробуйте ещё раз."
 
+msgid "The earlier version will offer the update to %s again; you can skip it."
+msgstr "Эта версия снова предложит обновление до %s, его можно пропустить."
+
 msgid "The list of packages could not be saved."
 msgstr "Не удалось сохранить список пакетов."
 
@@ -292,11 +304,14 @@ msgstr "Следующая — примерно в %s."
 msgid "The packages changed these settings files: %s. Their earlier versions are in %s."
 msgstr "Пакеты изменили файлы настроек: %s. Прежние версии лежат в %s."
 
+msgid "The reasons and the \"Try again\" button are on the update page."
+msgstr "Причины и кнопка «Повторить» — на странице обновлений."
+
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
 msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Обновить сейчас» ещё раз."
 
 msgid "The rollback could not be started. Try again."
-msgstr "Не удалось начать возврат к предыдущей версии. Попробуйте ещё раз."
+msgstr "Не удалось начать возврат к более ранней версии. Попробуйте ещё раз."
 
 msgid "The router did not answer again. Check it and reload this page."
 msgstr "Роутер так и не ответил. Проверьте его и перезагрузите эту страницу."
@@ -325,8 +340,8 @@ msgstr "Роутер перезагружается. Страница откро
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr "Роутер начнёт устанавливать ваши пакеты примерно в %s, когда после загрузки заработают интернет и DNS."
 
-msgid "The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted."
-msgstr "Роутер перестанет искать релизы сборки и не будет запускать код обновлений, пока вы их снова не включите. Результаты последней проверки и скачанный образ удаляются."
+msgid "The settings are kept, and the router installs your packages again."
+msgstr "Настройки сохранятся, ваши пакеты роутер установит снова."
 
 msgid "The settings are kept."
 msgstr "Настройки сохранятся."
@@ -350,10 +365,10 @@ msgid "This is the latest release: %s."
 msgstr "Обновлений нет: %s — последняя версия."
 
 msgid "This release cannot be installed from the page: it has no release information."
-msgstr "Этот выпуск нельзя установить со страницы: для него нет описания выпуска."
+msgstr "Эту версию нельзя установить с этой страницы: сведений о ней нет."
 
 msgid "This release cannot be rolled back to from the current firmware."
-msgstr "На этот выпуск нельзя вернуться с текущей прошивки."
+msgstr "На эту версию нельзя вернуться с текущей прошивки."
 
 msgid "This release has to be installed manually."
 msgstr "Эту версию нужно установить вручную."
@@ -361,8 +376,8 @@ msgstr "Эту версию нужно установить вручную."
 msgid "This update can only be installed without keeping the settings."
 msgstr "Это обновление можно установить только без сохранения настроек."
 
-msgid "This update cannot be installed with the button below."
-msgstr "Это обновление нельзя установить кнопкой ниже."
+msgid "This update has to be installed by hand."
+msgstr "Это обновление нужно установить вручную."
 
 msgid "Try again"
 msgstr "Повторить"
@@ -400,20 +415,26 @@ msgstr "Проверяем образ…"
 msgid "What is kept"
 msgstr "Что сохранится"
 
+msgid "What was installed and changed"
+msgstr "Что установлено и изменено"
+
 msgid "Without the settings the list of packages is not kept either."
 msgstr "Без сохранения настроек список пакетов тоже не сохранится."
 
 msgid "Without the settings the router starts as after a reset: address 192.168.1.1, no password, Wi-Fi password 12345678."
 msgstr "Без настроек роутер запустится как после сброса: адрес 192.168.1.1, без пароля, пароль Wi-Fi 12345678."
 
-msgid "You cancelled installing your packages."
-msgstr "Вы отменили установку ваших пакетов."
+msgid "You can install your packages later on the update page."
+msgstr "Установить пакеты можно позже на странице «Обновления сборки»."
 
 msgid "You chose to skip this release: the Overview page does not show it."
 msgstr "Вы пропустили эту версию: страница «Обзор» её не показывает."
 
-msgid "Your packages after the update"
-msgstr "Ваши пакеты после обновления"
+msgid "You have put off installing your packages."
+msgstr "Вы отложили установку ваших пакетов."
+
+msgid "Your packages"
+msgstr "Ваши пакеты"
 
 msgid "Your packages are installed again, except those installed not from a repository."
 msgstr "Ваши пакеты снова установлены, кроме тех, что были установлены не из репозитория."
@@ -427,11 +448,11 @@ msgstr "Сейчас начнётся установка ваших пакето
 msgid "Your packages are installed. The router restarts now."
 msgstr "Ваши пакеты установлены. Роутер сейчас перезагрузится."
 
-msgid "Your packages could not be installed after the update."
-msgstr "После обновления ваши пакеты установить не удалось."
-
 msgid "Your packages could not be installed."
 msgstr "Ваши пакеты установить не удалось."
+
+msgid "and %d more"
+msgstr "и ещё %d"
 
 msgid "checking…"
 msgstr "идёт проверка…"
@@ -482,7 +503,7 @@ msgid "release page on GitHub"
 msgstr "страница версии на GitHub"
 
 msgid "the firmware does not name the GitHub repository of its releases"
-msgstr "в прошивке не указан репозиторий GitHub с её релизами"
+msgstr "в прошивке не указан репозиторий GitHub, где публикуются её версии"
 
 msgid "the key of its repository is missing"
 msgstr "нет ключа его репозитория"

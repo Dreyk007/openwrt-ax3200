@@ -27,6 +27,38 @@ function packagesNotice(d) {
 	return Object.assign({ restarting: common.rebootPending(d) }, pk);
 }
 
+/* the restore has ended and packages are missing: the user has to do something about it */
+function incomplete(pk) {
+	return !!(pk && !pk.restarting && (pk.state == 'failed' || pk.state == 'partial'));
+}
+
+/* a label with the names of the packages, at most NAMES of them */
+const NAMES = 8;
+
+function namesLine(label, list) {
+	return E('p', {}, [
+		label + ': ',
+		E('strong', {}, [ common.names(list.slice(0, NAMES)) ]),
+		(list.length > NAMES) ? ' ' + _('and %d more').format(list.length - NAMES) : ''
+	]);
+}
+
+/* which packages did not come back; why, and what to do, is on the update page */
+function incompleteContent(pk) {
+	const res = pk.result || {}, failed = res.failed || [], hand = res.manual || [];
+	const installs = failed.filter(function(f) { return f.action != 'remove'; });
+	const removals = failed.filter(function(f) { return f.action == 'remove'; });
+
+	return [
+		E('p', {}, E('strong', _('Your packages'))),
+		installs.length ? namesLine(_('Not installed'), installs) : '',
+		removals.length ? namesLine(_('Could not be removed again'), removals) : '',
+		hand.length ? namesLine(_('Installed not from a repository (from a file or by a script), install them again by hand'), hand) : '',
+		(!failed.length && !hand.length) ? E('p', _('Your packages could not be installed.')) : '',
+		(failed.length || !hand.length) ? E('p', _('The reasons and the "Try again" button are on the update page.')) : ''
+	];
+}
+
 function packagesContent(pk) {
 	const active = (pk.state == 'pending' || pk.state == 'running');
 	let text;
@@ -39,17 +71,11 @@ function packagesContent(pk) {
 		text = _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(common.fmtClock(pk.next));
 	else if (pk.state == 'pending')
 		text = _('Your packages are installed in a moment.');
-	else if (pk.state == 'running')
-		text = _('Installing your packages…');
-	else if (pk.state == 'failed')
-		text = _('Your packages could not be installed after the update.');
-	else if (pk.result && pk.result.failed && pk.result.failed.length)
-		text = _('Some of your packages could not be installed after the update.');
 	else
-		text = _('Packages installed not from a repository have to be installed again by hand.');
+		text = _('Installing your packages…');
 
 	return [
-		E('p', {}, E('strong', _('Your packages after the update'))),
+		E('p', {}, E('strong', _('Your packages'))),
 		E('p', (pk.restarting || pk.state == 'running' || pk.phase == 'connecting' || (pk.state == 'pending' && !pk.next)) ? { 'class': 'spinning' } : {},
 			pk.restarting ? E('strong', text) : text),
 		active ? E('p', {}, E('strong', _('After installing your packages the router restarts once.'))) : ''
@@ -62,7 +88,7 @@ function packagesContent(pk) {
  * runs its includes before it is shown, so the notice is put back whenever it is missing
  * while the Overview page is open, until the user closes it for what it shows.
  */
-let notice = null, noticeKey = null, closedKey = null, last = null, lastPackages = null, lastBuild = '';
+let notice = null, noticeKey = null, closedKeys = {}, last = null, lastPackages = null, lastBuild = '';
 let noticeWarning = false, restoreModal = null, waitingPath = null;
 
 function onOverview() {
@@ -90,32 +116,14 @@ function changes(st) {
 	]);
 }
 
-/*
- * Footstrap draws every button in a notification plain; give the button of the notice the look
- * of the theme's action buttons, taken from one drawn outside of it. Bootstrap sets the action
- * button's background as a gradient image, so copy the background image too.
- */
-function actionStyle() {
-	if (document.getElementById('fwupdate-notice-style'))
-		return;
-	const probe = E('button', { 'class': 'btn cbi-button cbi-button-action', 'style': 'position:absolute; visibility:hidden' });
-	(document.querySelector('#maincontent') || document.body).appendChild(probe);
-	const c = getComputedStyle(probe);
-	const css = '#fwupdate-notice .cbi-button-action { background:%s; background-image:%s; color:%s; border-color:%s; text-decoration:none }'
-		.format(c.backgroundColor, c.backgroundImage, c.color, c.borderColor) +
-		' #fwupdate-notice .cbi-button-action:hover { filter:brightness(1.12) }';
-	probe.parentNode.removeChild(probe);
-	document.head.appendChild(E('style', { 'id': 'fwupdate-notice-style' }, css));
-}
-
 function content(st, pk, name) {
 	const waiting = pk && pk.state == 'waiting';
 	const packages = waiting
 		? E('div', {}, [
-			E('p', {}, E('strong', _('Your packages after the update'))),
+			E('p', {}, E('strong', _('Your packages'))),
 			...common.waitingParts(pk, refresh)
 		])
-		: (pk ? E('div', {}, packagesContent(pk)) : '');
+		: (pk ? E('div', {}, incomplete(pk) ? incompleteContent(pk) : packagesContent(pk)) : '');
 	return [
 		packages,
 		st ? E('p', {}, E('strong', name
@@ -123,7 +131,8 @@ function content(st, pk, name) {
 			: _('A new release of this build is available: %s.').format(st.latest.tag))) : '',
 		(st && st.method == 'manual') ? E('p', _('It has to be installed manually: see the update page.')) : '',
 		st ? changes(st) : '',
-		E('p', {}, E('a', { 'class': 'btn cbi-button cbi-button-action', 'href': L.url('admin/system/fwupdate') }, _('Open the update page')))
+		/* the warning has its own buttons, and the update page would show the same */
+		waiting ? '' : E('p', {}, E('a', { 'class': 'btn cbi-button cbi-button-action', 'href': L.url('admin/system/fwupdate') }, _('Open the update page')))
 	];
 }
 
@@ -133,13 +142,28 @@ function refresh() {
 	}, function() {});
 }
 
-function update() {
-	const st = last, pk = lastPackages;
-	const waiting = !!(pk && pk.state == 'waiting');
-	const key = JSON.stringify([ st ? [ st.latest.tag, st.method, st.releases ] : null,
+function keyOf(st, pk) {
+	return JSON.stringify([ st ? [ st.latest.tag, st.method, st.releases ] : null,
 		pk ? [ pk.state, pk.phase, pk.next, pk.attempts || 0, pk.tried || 0, pk.finished || 0, pk.restarting ] : null ]);
+}
 
-	if ((!st && !pk) || !onOverview() || closedKey == key) {
+function update() {
+	let st = last, pk = lastPackages;
+
+	/* packages that are missing or wait for the internet come first and alone; a new release is
+	 * told about once that is closed */
+	let warning = !!(pk && (pk.state == 'waiting' || incomplete(pk)));
+	if (warning && closedKeys[keyOf(null, pk)]) {
+		pk = null;
+		warning = false;
+	}
+	else if (warning) {
+		st = null;
+	}
+
+	const key = keyOf(st, pk);
+
+	if ((!st && !pk) || !onOverview() || closedKeys[key]) {
 		if (notice && notice.parentNode)
 			notice.parentNode.removeChild(notice);
 		notice = null;
@@ -147,20 +171,20 @@ function update() {
 		return;
 	}
 
-	if (notice && document.body.contains(notice) && waiting == noticeWarning) {
+	if (notice && document.body.contains(notice) && warning == noticeWarning) {
 		if (key != noticeKey)
 			dom.content(notice.firstElementChild, content(st, pk, lastBuild));
 	}
 	else {
 		if (notice && notice.parentNode)
 			notice.parentNode.removeChild(notice);
-		actionStyle();
-		notice = ui.addNotification(null, content(st, pk, lastBuild), waiting ? 'warning' : 'notice');
+		common.notificationStyle('fwupdate-notice');
+		notice = ui.addNotification(null, content(st, pk, lastBuild), warning ? 'warning' : 'notice');
 		notice.id = 'fwupdate-notice';
-		noticeWarning = waiting;
+		noticeWarning = warning;
 		const close = notice.lastElementChild.querySelector('button');
 		if (close)
-			close.addEventListener('click', function() { closedKey = noticeKey; });
+			close.addEventListener('click', function() { closedKeys[noticeKey] = true; });
 	}
 	noticeKey = key;
 }
@@ -179,7 +203,7 @@ function show(d) {
 	const path = onOverview() ? 'overview' : '';
 	if (path != waitingPath) {
 		waitingPath = path;
-		closedKey = null;
+		closedKeys = {};
 	}
 	update();
 	/* again once the page is shown and the theme has swept the old notifications */

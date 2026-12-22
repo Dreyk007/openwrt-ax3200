@@ -338,9 +338,9 @@ restores the packages from the saved repositories; the saved `restore.json` and
 kernel: the target's restore leaves it in `result.failed` (`state: partial`) and installs the
 rest. The page maps the errors `release_missing`, `cancelled` and `not_allowed`, disables the
 button while a check runs, shows the list with tag, date and release link, a progress modal
-with Cancel while downloading, a confirm dialog (settings kept, package extras, warning that
-the older release offers the update again, the unplug warning) and the install wait; the
-cancel in the confirm dialog removes the verified image. A page loaded again or reloaded while
+with Cancel while downloading, a confirm dialog (settings kept, the packages, the update that
+the older release offers again, a backup of the settings, the unplug warning) and the install
+wait; the cancel in the confirm dialog removes the verified image. A page loaded again or reloaded while
 `download.json` has `rollback: true` reopens the progress modal while downloading and the
 confirm dialog when the image is ready (an error stays as it is).
 
@@ -472,8 +472,8 @@ of the style, without depending on this package.
 ## The off switch
 
 `fwupdate.settings.disabled` turns the whole update module off: `'1'` is off, absent or any
-other value is on. The page shows the switch as the first row of *Settings*; the `module` ubus
-method changes it.
+other value is on. The page shows the switch in a section of its own above *Settings*, because it
+acts at once and the settings wait for *Save & Apply*; the `module` ubus method changes it.
 
 *Turning off* (`onoff.uc`, `turn_off()`): refused with `busy` while a check runs (the
 `checking` marker is younger than 900 s), a download runs (`download.json` `downloading` and
@@ -519,10 +519,10 @@ other `require` goes to `L.require()`.
 
 While the restore of the packages waits for the internet, the update page, the Overview and
 every other LuCI page show one yellow warning box with one text (that the router installs the
-packages itself and restarts once, and this page will be locked), the attempts line and the *Try
-again now* and *Cancel* buttons; the Overview and the other pages put the heading *Your packages
-after the update* in the box (the update page has its section heading above it), and while an
-attempt runs (`phase: connecting`) the box shows the spinning *Checking the connection to the
+packages itself and restarts once, and LuCI is locked meanwhile), the attempts line and the *Try
+again now* and *Install later* buttons; the Overview and the other pages put the heading *Your
+packages* in the box (the update page has its section heading above it), and while an attempt
+runs (`phase: connecting`) the box shows the spinning *Checking the connection to the
 package repositories…* line. On the other pages the box comes from the LuCI preload class
 `htdocs/luci-static/resources/preload/fwupdate.js` (installed with the image's package, not part
 of the self-updated archive); it stays off the login page, reads the status at start and on
@@ -531,6 +531,17 @@ every page change, and polls `luci.fwupdate status` every 5 s only while the res
 otherwise. As soon as the restore runs, the modal blocks every page: the update page and the
 Overview drive it from their code, the preload class from `common.createRestoreModal(refresh)`;
 at the restart it waits and opens the update page.
+
+*Install later* (`packages_cancel`) sets the restore to `cancelled`: the router does not try again
+by itself, the update page offers *Install now*, and the other pages say so in a short
+notification.
+
+When the restore has ended without some of the packages (`failed` or `partial`), the update page
+puts what is left for the user first, in a yellow box with *Try again* and *Hide*, and folds what
+was installed and changed below it. The Overview shows a yellow notice that names the packages, at
+most eight per line: those not installed, not removed again and to be installed by hand. Both
+yellow notices of the Overview stand alone; a notice about a new release follows once they are
+closed.
 
 The page and notice code are modules that do not render by themselves (`baseclass` classes).
 The page module's `load()` and `render()` run with the loader view as `this`; the loader copies

@@ -14,8 +14,11 @@
 const MODULE_CHECKBOX_ID = 'widget.cbid.fwupdate.settings._module';
 const MODULE_SWITCH_ID = 'fwupdate-module-switch';
 
-function switchDescription() {
-	return _('Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand.');
+/* what turning the module off means; while it is off, what is the case now */
+function switchDescription(off) {
+	return off
+		? _('Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand.')
+		: _('If you turn it off, the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand.');
 }
 
 return baseclass.extend({
@@ -50,11 +53,7 @@ return baseclass.extend({
 
 		const m = new form.Map('fwupdate');
 		const s = m.section(form.NamedSection, 'settings', 'settings', _('Settings'));
-		const view = this;
 		let o;
-
-		o = s.option(form.DummyValue, '_module', _('Build updates'), switchDescription());
-		o.renderWidget = function() { return view.moduleCheckbox(); };
 
 		o = s.option(form.Flag, 'enabled', _('Check for updates automatically'),
 			_('After every start of the router and then at the interval below. Nothing is installed without you.'));
@@ -74,7 +73,7 @@ return baseclass.extend({
 		o.rmempty = false;
 
 		return m.render().then(L.bind(function(mapNode) {
-			this.root = E('div', {}, [
+			this.root = E('div', { 'class': 'cbi-map' }, [
 				E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 				E('div', { 'class': 'cbi-map-descr' },
 					_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
@@ -83,6 +82,8 @@ return baseclass.extend({
 				E('div', { 'class': 'cbi-section' }, [ E('h3', _('Installed firmware')), E('div', { 'id': 'fwupdate-installed' }) ]),
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-packages' }),
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-release' }),
+				/* apart from the settings: it acts at once, they wait for "Save & Apply" */
+				E('div', { 'class': 'cbi-section' }, this.switchRow()),
 				mapNode
 			]);
 			this.restoreModal = common.createRestoreModal(L.bind(this.pollStatus, this));
@@ -142,18 +143,15 @@ return baseclass.extend({
 
 	/* the page while the module is off: no form, only the switch row and how to update by hand */
 	renderOff: function(name) {
-		this.root = E('div', {}, [
+		this.root = E('div', { 'class': 'cbi-map' }, [
 			E('h2', name ? _('%s build updates').format(name) : _('Build updates')),
 			E('div', { 'class': 'cbi-map-descr' },
 				_('New releases of this build are published on GitHub. The router looks for them and can install them from this page.')),
 			E('div', { 'id': 'fwupdate-support' }),
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', _('Settings')),
-				this.switchRow()
-			]),
+			E('div', { 'class': 'cbi-section' }, this.switchRow()),
 			E('div', { 'class': 'alert-message' }, E('p', {}, [
 				_('Build updates are off. You can update the firmware by hand:'), ' ',
-				E('a', { 'href': L.url('admin/system/flash') }, _('System → Backup / Flash Firmware')),
+				E('a', { 'href': L.url('admin/system/flash') }, _('System -> Backup / Flash Firmware')),
 				'.'
 			]))
 		]);
@@ -167,7 +165,7 @@ return baseclass.extend({
 			E('label', { 'class': 'cbi-value-title', 'for': MODULE_CHECKBOX_ID }, _('Build updates')),
 			E('div', { 'class': 'cbi-value-field' }, [
 				this.moduleCheckbox(),
-				E('div', { 'class': 'cbi-value-description' }, switchDescription())
+				E('div', { 'class': 'cbi-value-description' }, switchDescription(this.data.off))
 			])
 		]);
 	},
@@ -211,11 +209,11 @@ return baseclass.extend({
 		const notFinished = !!(pk && (pk.state == 'pending' || pk.state == 'waiting' || pk.state == 'failed' || pk.state == 'partial'));
 		const missing = (notFinished && this.packages) ? this.packages.notBack(this) : [];
 		ui.showModal(_('Turn off build updates?'), [
-			E('p', _('The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted.')),
+			E('p', _('The build updates module is turned off completely: the router does not look for new releases.')),
 			(notFinished && missing.length) ? E('div', { 'class': 'alert-message warning' },
-				E('p', _('Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards.').format(missing.join(', ')))) : '',
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, 'switchOffCancel') }, _('Cancel')), ' ',
+				E('p', _('Not all of your packages have been installed again: %s. Turning off stops this; install them by hand afterwards.').format(missing.join(', ')))) : '',
+			common.dialogButtons([
+				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, 'switchOffCancel') }, _('Cancel')),
 				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'doTurnOff') }, _('Turn off'))
 			])
 		]);
@@ -296,7 +294,7 @@ return baseclass.extend({
 			]),
 			E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
+					'class': 'btn cbi-button',
 					'disabled': d.checking ? '' : null,
 					'click': ui.createHandlerFn(this, 'handleCheck')
 				}, _('Check now')),
@@ -315,24 +313,31 @@ return baseclass.extend({
 	},
 
 	handleRollbackList: function() {
-		const self = this, releases = this.rollbackReleases();
+		const releases = this.rollbackReleases();
 		if (!releases.length)
 			return;
+		const packages = this.packages && this.packages.count(this) > 0;
 		ui.showModal(_('Roll back to an earlier version'), [
-			E('p', _('Pick an earlier release. The settings are kept and your packages are installed again after the rollback.')),
-			E('div', { 'style': 'max-height:60vh; overflow:auto' }, releases.map(function(r) {
-				return E('div', { 'style': 'padding:.55em 0; border-bottom:1px solid var(--border-color-medium, #ddd)' }, [
+			E('p', packages ? _('The settings are kept, and the router installs your packages again.') : _('The settings are kept.')),
+			E('div', { 'style': 'max-height:60vh; overflow:auto; margin-bottom:1em' }, releases.map(L.bind(function(r, i) {
+				return E('div', { 'style': 'display:flex; align-items:center; justify-content:space-between; gap:1em; padding:.55em 0' +
+					(i ? '; border-top:1px solid var(--border-color-medium, #ddd)' : '') }, [
 					E('div', {}, [
-						E('strong', r.tag), ' · ', common.fmtDate(r.date), ' · ',
-						E('a', { 'href': r.url, 'target': '_blank', 'rel': 'noreferrer' }, _('release page on GitHub'))
+						E('strong', r.tag), E('br'),
+						E('small', {}, [
+							common.fmtDate(r.date), ' · ',
+							E('a', { 'href': r.url, 'target': '_blank', 'rel': 'noreferrer' }, _('release page on GitHub'))
+						])
 					]),
-					E('div', { 'style': 'margin-top:.4em' }, E('button', {
-						'class': 'btn cbi-button cbi-button-action',
-						'click': function() { return self.startRollback(r.tag); }
-					}, _('Roll back to %s').format(r.tag)))
+					E('button', {
+						'class': 'btn cbi-button',
+						'style': 'flex:none',
+						'title': _('Roll back to %s').format(r.tag),
+						'click': ui.createHandlerFn(this, 'startRollback', r.tag)
+					}, _('Roll back'))
 				]);
-			})),
-			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')))
+			}, this))),
+			common.dialogButtons([ E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')) ])
 		]);
 	},
 
@@ -378,7 +383,11 @@ return baseclass.extend({
 		const items = [ E('h3', _('Updates')) ];
 
 		if (!st.update && !st.local) {
-			items.push(E('p', _('This is the latest release: %s.').format(latest.tag)));
+			/* a build that is not published yet, or a release that was withdrawn */
+			const newer = d.installed.release && d.installed.release != latest.tag;
+			items.push(E('p', (newer
+				? _('No updates: the installed version is newer than the latest published release, %s.')
+				: _('This is the latest release: %s.')).format(latest.tag)));
 			dom.content(node, items);
 			return;
 		}
@@ -395,12 +404,12 @@ return baseclass.extend({
 		if (st.method != 'auto') {
 			items.push(E('div', { 'class': 'alert-message warning' }, [
 				E('p', {}, E('strong', (st.method == 'manual')
-					? _('This update cannot be installed with the button below.')
+					? _('This update has to be installed by hand.')
 					: _('This update can only be installed without keeping the settings.'))),
 				E('div', {}, st.releases.filter(function(r) { return r.upgrade != 'auto'; }).map(function(r) {
 					return E('p', [
 						E('strong', r.tag + ': '), common.noteText(r), ' ',
-						r.note_url ? E('a', { 'href': r.note_url, 'target': '_blank', 'rel': 'noreferrer' }, _('Instructions')) : ''
+						(r.note_url && st.method != 'manual') ? E('a', { 'href': r.note_url, 'target': '_blank', 'rel': 'noreferrer' }, _('Instructions')) : ''
 					]);
 				}))
 			]));
@@ -442,6 +451,14 @@ return baseclass.extend({
 		const pkgAllowed = keepAllowed && this.keep;
 		const keepPkgs = this.packages ? this.packages.keepInput(this, pkgAllowed && count > 0) : '';
 
+		const guides = st.releases.filter(function(r) { return r.upgrade != 'auto' && r.note_url; });
+		const instructions = guides.map(function(r, i) {
+			return E('a', {
+				'class': 'btn cbi-button cbi-button-action' + (i ? '' : ' important'),
+				'href': r.note_url, 'target': '_blank', 'rel': 'noreferrer'
+			}, (guides.length > 1) ? _('Instructions for %s').format(r.tag) : _('Instructions'));
+		});
+
 		/* a row of its own: the themes align .cbi-page-actions differently */
 		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
 			(st.method != 'manual') ? E('label', {}, [ keep, ' ', _('Keep settings') ]) : '',
@@ -450,11 +467,12 @@ return baseclass.extend({
 					? (pkgAllowed ? null : _('Without the settings the list of packages is not kept either.'))
 					: _('Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update.')
 			}, [ keepPkgs, ' ', _('Keep my packages (%d)').format(count) ]) : '',
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'disabled': (st.method == 'manual') ? '' : null,
+			/* the only filled button of the page; a release to be installed by hand has its
+			 * instructions there instead */
+			...((st.method == 'manual') ? instructions : [ E('button', {
+				'class': 'btn cbi-button cbi-button-action important',
 				'click': ui.createHandlerFn(this, 'handleUpdate')
-			}, _('Update now')), ' ',
+			}, _('Update now')) ]),
 			st.update ? E('button', {
 				'class': 'btn cbi-button',
 				'click': ui.createHandlerFn(this, 'handleSkip', skipped ? '' : latest.tag)
@@ -646,14 +664,18 @@ return baseclass.extend({
 		}
 		const count = this.packages ? this.packages.count(this) : 0;
 		const keepPackages = !!(this.packages && count > 0);
+		const facts = [ _('The settings are kept.') ]
+			.concat(this.packages ? this.packages.rollbackExtras(this, keepPackages) : []);
+		/* the target may be the latest release itself */
+		if (latest && latest != tag)
+			facts.push(_('The earlier version will offer the update to %s again; you can skip it.').format(latest));
 		ui.showModal(_('Roll back to %s').format(tag), [
-			E('p', _('The settings are kept.')),
-			...(this.packages ? this.packages.rollbackExtras(this, keepPackages) : []),
-			/* the target may be the latest release itself */
-			(latest && latest != tag) ? E('p', { 'class': 'alert-message warning' },
-				_('After the rollback, %s will offer the update to %s again; you can skip it on the update page.').format(tag, latest)) : '',
-			E('p', _('Do not unplug the router while it installs the firmware.')),
-			E('div', { 'class': 'right' }, [
+			E('ul', { 'style': common.LIST_STYLE + '; margin-bottom:.8em' }, facts.map(function(f) {
+				return E('li', { 'style': 'color:inherit' }, [ f ]);
+			})),
+			E('p', {}, E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleBackup') }, _('Download a backup of the settings'))),
+			E('p', { 'class': 'alert-message warning' }, _('Do not unplug the router while it installs the firmware.')),
+			common.dialogButtons([
 				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, function() {
 					return common.callRollbackCancel().then(L.bind(function() {
 						ui.hideModal();
@@ -662,13 +684,13 @@ return baseclass.extend({
 						this.rbModalKey = null;
 						ui.hideModal();
 					}, this));
-				}) }, _('Cancel')), ' ',
+				}) }, _('Cancel')),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
+					'class': 'btn cbi-button cbi-button-action important',
 					'click': ui.createHandlerFn(this, function() {
 						return this.doRollbackInstall(tag, keepPackages);
 					})
-				}, _('Install'))
+				}, _('Roll back'))
 			])
 		]);
 	},
@@ -713,10 +735,10 @@ return baseclass.extend({
 			...(this.packages ? this.packages.confirmExtras(this, packages) : []),
 			E('p', {}, E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleBackup') }, _('Download a backup of the settings'))),
 			E('p', _('Do not unplug the router while it installs the update.')),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
+			common.dialogButtons([
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
 				E('button', {
-					'class': 'btn cbi-button cbi-button-action',
+					'class': 'btn cbi-button cbi-button-action important',
 					'click': ui.createHandlerFn(this, function() {
 						return this.doUpgrade(keep, packages);
 					})

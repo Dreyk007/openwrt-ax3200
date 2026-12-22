@@ -28,9 +28,6 @@ msgstr ""
 msgid "After installing your packages the router restarts once."
 msgstr ""
 
-msgid "After the rollback, %s will offer the update to %s again; you can skip it on the update page."
-msgstr ""
-
 msgid "Attempts: %d, the last at %s."
 msgstr ""
 
@@ -112,7 +109,16 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
+msgid "If you turn it off, the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
+msgstr ""
+
 msgid "Install"
+msgstr ""
+
+msgid "Install later"
+msgstr ""
+
+msgid "Install now"
 msgstr ""
 
 msgid "Installed again"
@@ -140,6 +146,9 @@ msgid "Installing your packages…"
 msgstr ""
 
 msgid "Instructions"
+msgstr ""
+
+msgid "Instructions for %s"
 msgstr ""
 
 msgid "Interval"
@@ -172,13 +181,16 @@ msgstr ""
 msgid "New releases of this build are published on GitHub. The router looks for them and can install them from this page."
 msgstr ""
 
-msgid "No internet: your packages are not installed yet. As soon as the router connects to the internet, it installs them itself and restarts once; while they are being installed this page will be locked. If you are setting up the connection now and do not want a restart in the middle of your work, click \"Cancel\" and install the packages later with the \"Try again\" button."
+msgid "No internet: your packages are not installed yet. Once it is back, the router installs them itself and restarts once; LuCI is locked meanwhile."
 msgstr ""
 
 msgid "No list of changes."
 msgstr ""
 
-msgid "Not all of your packages have been installed again after the last update: %s. Turning off stops this; install them by hand afterwards."
+msgid "No updates: the installed version is newer than the latest published release, %s."
+msgstr ""
+
+msgid "Not all of your packages have been installed again: %s. Turning off stops this; install them by hand afterwards."
 msgstr ""
 
 msgid "Not installed"
@@ -193,22 +205,16 @@ msgstr ""
 msgid "Off: the router does not look for releases of this build, downloads nothing and runs none of the update code. The firmware can then be updated only by hand."
 msgstr ""
 
-msgid "Once the router is online after the rollback, it installs your packages again."
+msgid "Once the router is online after the update, it installs your packages again."
 msgstr ""
 
-msgid "Once the router is online after the update, it installs your packages again."
+msgid "Once the router is online, it installs your packages again and then restarts once more."
 msgstr ""
 
 msgid "Open the update page"
 msgstr ""
 
 msgid "Packages installed not from a repository (from a file or by a script) are not installed again"
-msgstr ""
-
-msgid "Packages installed not from a repository have to be installed again by hand."
-msgstr ""
-
-msgid "Pick an earlier release. The settings are kept and your packages are installed again after the rollback."
 msgstr ""
 
 msgid "Release"
@@ -218,6 +224,9 @@ msgid "Replaced"
 msgstr ""
 
 msgid "Restarting the router"
+msgstr ""
+
+msgid "Roll back"
 msgstr ""
 
 msgid "Roll back to %s"
@@ -244,16 +253,16 @@ msgstr ""
 msgid "Skip this release"
 msgstr ""
 
-msgid "Some of your packages could not be installed after the update."
-msgstr ""
-
 msgid "Some of your packages could not be installed."
 msgstr ""
 
 msgid "Support the project"
 msgstr ""
 
-msgid "System → Backup / Flash Firmware"
+msgid "System -> Backup / Flash Firmware"
+msgstr ""
+
+msgid "The build updates module is turned off completely: the router does not look for new releases."
 msgstr ""
 
 msgid "The download failed: GitHub returned an error."
@@ -280,6 +289,9 @@ msgstr ""
 msgid "The downloaded file is damaged. Try again."
 msgstr ""
 
+msgid "The earlier version will offer the update to %s again; you can skip it."
+msgstr ""
+
 msgid "The list of packages could not be saved."
 msgstr ""
 
@@ -287,6 +299,9 @@ msgid "The next one at about %s."
 msgstr ""
 
 msgid "The packages changed these settings files: %s. Their earlier versions are in %s."
+msgstr ""
+
+msgid "The reasons and the \"Try again\" button are on the update page."
 msgstr ""
 
 msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
@@ -322,7 +337,7 @@ msgstr ""
 msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr ""
 
-msgid "The router stops looking for releases of this build and runs none of the update code until you turn it on again. What the last check found and a downloaded image are deleted."
+msgid "The settings are kept, and the router installs your packages again."
 msgstr ""
 
 msgid "The settings are kept."
@@ -358,7 +373,7 @@ msgstr ""
 msgid "This update can only be installed without keeping the settings."
 msgstr ""
 
-msgid "This update cannot be installed with the button below."
+msgid "This update has to be installed by hand."
 msgstr ""
 
 msgid "Try again"
@@ -397,19 +412,25 @@ msgstr ""
 msgid "What is kept"
 msgstr ""
 
+msgid "What was installed and changed"
+msgstr ""
+
 msgid "Without the settings the list of packages is not kept either."
 msgstr ""
 
 msgid "Without the settings the router starts as after a reset: address 192.168.1.1, no password, Wi-Fi password 12345678."
 msgstr ""
 
-msgid "You cancelled installing your packages."
+msgid "You can install your packages later on the update page."
 msgstr ""
 
 msgid "You chose to skip this release: the Overview page does not show it."
 msgstr ""
 
-msgid "Your packages after the update"
+msgid "You have put off installing your packages."
+msgstr ""
+
+msgid "Your packages"
 msgstr ""
 
 msgid "Your packages are installed again, except those installed not from a repository."
@@ -424,10 +445,10 @@ msgstr ""
 msgid "Your packages are installed. The router restarts now."
 msgstr ""
 
-msgid "Your packages could not be installed after the update."
+msgid "Your packages could not be installed."
 msgstr ""
 
-msgid "Your packages could not be installed."
+msgid "and %d more"
 msgstr ""
 
 msgid "checking…"

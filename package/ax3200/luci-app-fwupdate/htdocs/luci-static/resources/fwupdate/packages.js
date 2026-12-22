@@ -24,7 +24,7 @@ function packageList(label, list, extra) {
 
 /* packages with the reason why they did not work out, folded the same way */
 function reasonList(label, list) {
-	const items = E('ul', { 'style': common.LIST_STYLE }, list.map(function(f) {
+	const items = E('ul', { 'style': common.LIST_STYLE + '; margin-bottom:.5em' }, list.map(function(f) {
 		return E('li', f.name + ' — ' + packageReason(f));
 	}));
 	if (list.length <= SHORT_LIST)
@@ -114,30 +114,123 @@ function confirmExtras(v, packages) {
 	];
 }
 
-/* the package lines of the rollback confirm dialog */
+/* the package points of the rollback confirm dialog's list */
 function rollbackExtras(v, packages) {
 	if (!packages)
 		return [];
 	const hand = manual(v);
+	const points = [];
+	if (v.pkgs.added.length > hand.length || v.pkgs.removed.length)
+		points.push(_('Once the router is online, it installs your packages again and then restarts once more.'));
+	if (hand.length)
+		points.push(packageList(_('Packages installed not from a repository (from a file or by a script) are not installed again'), hand));
+	return points;
+}
+
+/* a row of buttons */
+function buttonRow(buttons) {
+	return E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em; margin:1em 0 .4em' }, buttons);
+}
+
+/* the output of apk, folded */
+function detailsText(text) {
+	return E('details', { 'style': 'margin:.4em 0' }, [
+		E('summary', { 'style': 'cursor:pointer' }, _('Details')),
+		E('pre', { 'style': 'white-space:pre-wrap; overflow-wrap:anywhere' }, text)
+	]);
+}
+
+/* what the restore did: one line per kind */
+function doneLines(res) {
+	const lines = [];
+	if (res.installed && res.installed.length)
+		lines.push(packageList(_('Installed again'), res.installed, res.deps ? _('(and %d packages they need)').format(res.deps) : ''));
+	if (res.replaced && res.replaced.length)
+		lines.push(packageList(_('Replaced'), res.replaced.map(function(r) { return r.name + ' → ' + r.by; })));
+	if (res.removed && res.removed.length)
+		lines.push(packageList(_('Firmware packages you removed are removed again'), res.removed));
+	if (res.disabled && res.disabled.length)
+		lines.push(packageList(_('Services switched off again'), res.disabled));
+	if (res.changed && res.changed.length)
+		lines.push(E('p', _('The packages changed these settings files: %s. Their earlier versions are in %s.')
+			.format(res.changed.join(', '), '/etc/fwupdate/config-before')));
+	return lines;
+}
+
+function doneFolded(res) {
+	const lines = doneLines(res);
+	return lines.length ? E('details', { 'style': 'margin:.4em 0' }, [
+		E('summary', { 'style': 'cursor:pointer' }, _('What was installed and changed')),
+		E('div', { 'style': 'margin:.3em 0 .6em 1.2em' }, lines)
+	]) : '';
+}
+
+/* what the restore left for the user: not installed, not removed, to be installed by hand */
+function leftLines(res) {
+	const failed = res.failed || [], hand = res.manual || [];
+	const installs = failed.filter(function(f) { return f.action != 'remove'; });
+	const removals = failed.filter(function(f) { return f.action == 'remove'; });
 	return [
-		E('p', _('Once the router is online after the rollback, it installs your packages again.')),
-		hand.length ? packageList(_('Packages installed not from a repository (from a file or by a script) are not installed again'), hand) : '',
-		(v.pkgs.added.length > hand.length || v.pkgs.removed.length) ? rebootNote() : ''
+		installs.length ? reasonList(_('Not installed'), installs) : '',
+		removals.length ? reasonList(_('Could not be removed again'), removals) : '',
+		hand.length ? packageList(_('Installed not from a repository (from a file or by a script), install them again by hand'), hand) : ''
 	];
 }
 
-/* the section under the page: what happened to the user's packages after the update */
+/*
+ * The result of a restore that has ended. When something is left for the user, that comes first,
+ * in a yellow box with the buttons, and what went well is folded below it.
+ */
+function renderResult(v, pk, button) {
+	const res = pk.result || {};
+	const failed = res.failed || [], hand = res.manual || [];
+	const messages = failed.filter(function(f) { return f.message; });
+	const again = (pk.state == 'failed' || failed.length || !pk.result);
+	const problem = (again || hand.length);
+	const items = [];
+
+	const title = E('p', {}, E('strong', (pk.state == 'failed') ? _('Your packages could not be installed.')
+		: failed.length ? _('Some of your packages could not be installed.')
+		: hand.length ? _('Your packages are installed again, except those installed not from a repository.')
+		: _('Your packages are installed again.')));
+	/* trying again only helps with what apk refused, not with packages from a file */
+	const buttons = buttonRow([
+		again ? button(_('Try again'), common.callPackagesRetry, true) : '',
+		button(_('Hide'), common.callPackagesDismiss)
+	]);
+
+	if (problem)
+		items.push(E('div', { 'class': 'alert-message warning' }, [
+			title,
+			...leftLines(res),
+			failed.some(function(f) { return f.action != 'remove'; })
+				? E('p', _('"Try again" installs the missing packages once more, e.g. after they appear in the repositories or space is freed.')) : '',
+			buttons
+		]), doneFolded(res));
+	else
+		items.push(title, ...doneLines(res));
+
+	if (messages.length)
+		items.push(detailsText(messages.map(function(f) { return f.name + ':\n' + f.message; }).join('\n\n')));
+	if (common.rebootPending(v.data))
+		items.push(E('p', { 'class': 'spinning' }, E('strong', _('Your packages are installed. The router restarts now.'))));
+	else if (pk.reboot && (pk.state == 'done' || pk.state == 'partial'))
+		items.push(E('p', _('The router restarted after installing the packages.')));
+	if (!problem)
+		items.push(buttons);
+	return items;
+}
+
+/* the section of the update page: what happens and happened to the user's packages */
 function render(v) {
-	const d = v.data, pk = d.packages;
-	const res = pk.result;
-	const items = [ E('h3', _('Your packages after the update')) ];
-	const button = L.bind(function(title, fn, action) {
+	const pk = v.data.packages;
+	const items = [ E('h3', _('Your packages')) ];
+	const button = function(title, fn, action) {
 		return E('button', {
 			'class': 'btn cbi-button' + (action ? ' cbi-button-action' : ''),
 			'click': ui.createHandlerFn(v, function() { return fn().then(L.bind(v.pollStatus, v)); })
 		}, title);
-	}, v);
-	let buttons = [];
+	};
 
 	switch (pk.state) {
 	case 'pending':
@@ -147,76 +240,29 @@ function render(v) {
 			items.push(E('p', _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(common.fmtClock(pk.next))));
 		else
 			items.push(E('p', { 'class': 'spinning' }, _('Your packages are installed in a moment.')));
-		items.push(rebootNote());
-		buttons = [ button(_('Cancel'), common.callPackagesCancel) ];
+		items.push(rebootNote(), buttonRow([ button(_('Install later'), common.callPackagesCancel) ]));
 		break;
 	case 'running':
 		items.push(E('p', { 'class': 'spinning' }, _('Installing your packages…')), rebootNote());
-		break;
-	case 'waiting': {
+		return items;
+	case 'waiting':
 		/* no modal while the internet is missing: the warning box with the attempts and the
 		 * buttons; the modal blocks again as soon as the restore runs */
-		const box = common.waitingBox(pk, L.bind(v.pollStatus, v));
-		if (box)
-			items.push(box);
+		items.push(common.waitingBox(pk, L.bind(v.pollStatus, v)));
 		break;
-	}
 	case 'cancelled':
-		items.push(E('p', _('You cancelled installing your packages.')));
-		buttons = [ button(_('Try again'), common.callPackagesRetry, true), button(_('Hide'), common.callPackagesDismiss) ];
+		items.push(E('p', _('You have put off installing your packages.')),
+			buttonRow([ button(_('Install now'), common.callPackagesRetry, true), button(_('Hide'), common.callPackagesDismiss) ]));
 		break;
-	default: {
-		const failed = (res && res.failed) || [], hand = (res && res.manual) || [];
-		items.push(E('p', {}, E('strong', (pk.state == 'failed') ? _('Your packages could not be installed.')
-			: failed.length ? _('Some of your packages could not be installed.')
-			: hand.length ? _('Your packages are installed again, except those installed not from a repository.')
-			: _('Your packages are installed again.'))));
-		/* trying again only helps with what apk refused, not with packages from a file */
-		buttons = (failed.length || !res) ? [ button(_('Try again'), common.callPackagesRetry, true), button(_('Hide'), common.callPackagesDismiss) ]
-			: [ button(_('Hide'), common.callPackagesDismiss) ];
-	}
+	default:
+		items.push(...renderResult(v, pk, button));
 	}
 
-	if (res && pk.state != 'running') {
-		const failed = res.failed || [];
-		const installs = failed.filter(function(f) { return f.action != 'remove'; });
-		const removals = failed.filter(function(f) { return f.action == 'remove'; });
-
-		if (res.installed && res.installed.length)
-			items.push(packageList(_('Installed again'), res.installed, res.deps ? _('(and %d packages they need)').format(res.deps) : ''));
-		if (res.replaced && res.replaced.length)
-			items.push(packageList(_('Replaced'), res.replaced.map(function(r) { return r.name + ' → ' + r.by; })));
-		if (res.removed && res.removed.length)
-			items.push(packageList(_('Firmware packages you removed are removed again'), res.removed));
-		if (res.disabled && res.disabled.length)
-			items.push(packageList(_('Services switched off again'), res.disabled));
-		if (installs.length)
-			items.push(reasonList(_('Not installed'), installs));
-		if (removals.length)
-			items.push(reasonList(_('Could not be removed again'), removals));
-		if (res.manual && res.manual.length)
-			items.push(packageList(_('Installed not from a repository (from a file or by a script), install them again by hand'), res.manual));
-		if (res.changed && res.changed.length)
-			items.push(E('p', _('The packages changed these settings files: %s. Their earlier versions are in %s.')
-				.format(res.changed.join(', '), '/etc/fwupdate/config-before')));
-		if (installs.length)
-			items.push(E('p', _('"Try again" installs the missing packages once more, e.g. after they appear in the repositories or space is freed.')));
-		const messages = failed.filter(function(f) { return f.message; });
-		if (messages.length)
-			items.push(E('details', {}, [
-				E('summary', { 'style': 'cursor:pointer' }, _('Details')),
-				E('pre', { 'style': 'white-space:pre-wrap; overflow-wrap:anywhere' }, messages.map(function(f) { return f.name + ':\n' + f.message; }).join('\n\n'))
-			]));
-	}
-	if (common.rebootPending(v.data))
-		items.push(E('p', { 'class': 'spinning' }, E('strong', _('Your packages are installed. The router restarts now.'))));
-	else if (pk.reboot && (pk.state == 'done' || pk.state == 'partial'))
-		items.push(E('p', _('The router restarted after installing the packages.')));
-	if (pk.error && pk.state != 'running')
-		items.push(E('details', {}, [ E('summary', { 'style': 'cursor:pointer' }, _('Details')), E('pre', { 'style': 'white-space:pre-wrap; overflow-wrap:anywhere' }, pk.error) ]));
-
-	if (buttons.length)
-		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em; margin:1em 0' }, buttons));
+	/* a further try that has not run yet: what the one before it left */
+	if (pk.result && (pk.state in { pending: 1, waiting: 1, cancelled: 1 }))
+		items.push(...leftLines(pk.result), doneFolded(pk.result));
+	if (pk.error)
+		items.push(detailsText(pk.error));
 
 	return items;
 }
