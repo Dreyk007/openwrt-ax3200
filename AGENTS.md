@@ -127,6 +127,8 @@ documents do not cover.
 - `README.md` and `README.ru.md` change together, as do `BUILDING*.md` and `FORKING*.md`.
 - Plain language for users. Implementation details (patch numbers, file paths, how something was
   fixed, internal tooling) belong in `UPGRADING.md` and `RESEARCH.md`, not in the README.
+- Release numbers have a capital R in all texts that people read, forum posts included (R17,
+  R6–R14); tags, paths and commands stay as they are.
 - UI texts: say what happens and what it costs, with measured numbers where there are some.
   Leave out the obvious (that a reboot interrupts the network, that one has to log in again) and
   do not say which languages a text comes in.

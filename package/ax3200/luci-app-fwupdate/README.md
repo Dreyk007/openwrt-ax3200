@@ -285,8 +285,8 @@ when all of these hold:
   an https URL under the same prefix rule as `sysupgrade.url` (the bench's http test server
   passes, as it does for the image), `size` at most 512 KiB, a 64-hex `sha256` and a `tag`
   matching the tag pattern;
-- the package's tag is not older than the image's release (equal is fine: an r17 router takes
-  the r17 package) and newer than the active package's;
+- the package's tag is not older than the image's release (equal is fine: an R17 router takes
+  the R17 package) and newer than the active package's;
 - the tag is not marked bad;
 - `/usr/share/fwupdate/keys/` holds a key.
 
@@ -543,11 +543,11 @@ The core in the image has interface level 1 (`api` in `build.json`). Level 1 con
   code runs; `require fwupdate.<name>` resolves to the package's own file.
 
 A change to any of these raises the level. The updater code is written for the ucode and LuCI
-of the oldest image with a core, r17. Check for a module or a command before using it rather
+of the oldest image with a core, R17. Check for a module or a command before using it rather
 than comparing versions. State files gain fields; readers tolerate unknown fields, and existing
 fields keep their meaning. `restore.json` keeps its format: the package of release rN writes it
-and the built-in code of rN's image reads it after the flash. The support window is r16 and
-newer: nothing this task adds lives in `/etc/fwupdate/`, so r16 sees no new file of it after a
+and the built-in code of rN's image reads it after the flash. The support window is R16 and
+newer: nothing this task adds lives in `/etc/fwupdate/`, so R16 sees no new file of it after a
 return.
 
 ## Taking the package into another build

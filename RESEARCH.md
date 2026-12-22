@@ -78,7 +78,7 @@ After the fix all three are counted to within 600 bytes (the PPE counts the 18 b
 
 **openwrt/openwrt#26107 in place of our patch (2026-10-29).** `736-06` of [openwrt/openwrt#26107](https://github.com/openwrt/openwrt/pull/26107) (Alexander Goodkind) carries the counter saving of our `970` together with two changes from Chad Monroe's tree. First, it checks the whole bucket before it binds the matching flow. Our version bound it at once, and the bind resets the slot counters, so an entry naming the same slot further down the list lost its last counters. Second, it takes the stats snapshot under `ppe_lock`: a rebind on another CPU between the snapshot and the update could count the same traffic twice. Same tests, wired client (a PC):
 
-| Test | our `970` (r92) | #26107 alone (`970`–`976` removed) | #26107 + `971`–`976` |
+| Test | our `970` (R92) | #26107 alone (`970`–`976` removed) | #26107 + `971`–`976` |
 |---|---|---|---|
 | 145.6 MB download closed at once, 5 runs | 105.4 % | 105.4 % | 105.4 % |
 | 30 × 10 MiB, each on its own connection | 105.7 % | 105.8 % | 105.8 % |
@@ -448,7 +448,7 @@ The page applies a mode with a reboot: WED is a module parameter anyway, and one
 
 ## 14. zapret and flow offloading
 
-**Setup:** users of the build run [zapret](https://github.com/bol-van/zapret) to get around DPI blocking, mostly through Zapret Manager, which installs the packages of [remittor/zapret-openwrt](https://github.com/remittor/zapret-openwrt). Tested on r13 (25.12.6, Linux 6.12.112) with zapret v72.20260307 and its default settings: nftables, hostlist mode, `FLOWOFFLOAD=none`; the first 9 packets of each TCP connection to port 443 go to `nfqws` through a queue in the postrouting hook (`ct original packets 1-9`); for `discord.com` the strategy sends a fake ClientHello for `rzd.ru` (`hostfakesplit`) before the split real one.
+**Setup:** users of the build run [zapret](https://github.com/bol-van/zapret) to get around DPI blocking, mostly through Zapret Manager, which installs the packages of [remittor/zapret-openwrt](https://github.com/remittor/zapret-openwrt). Tested on R13 (25.12.6, Linux 6.12.112) with zapret v72.20260307 and its default settings: nftables, hostlist mode, `FLOWOFFLOAD=none`; the first 9 packets of each TCP connection to port 443 go to `nfqws` through a queue in the postrouting hook (`ct original packets 1-9`); for `discord.com` the strategy sends a fake ClientHello for `rzd.ru` (`hostfakesplit`) before the split real one.
 
 **Method:** the provider of the test setup blocks nothing, so the question was whether `nfqws` gets to modify the ClientHello, not whether a site opens. One HTTPS request to `discord.com` (pinned to 162.159.137.232) per run; `tcpdump` on `wan`, filtered to that address, counts the fakes with `rzd.ru` (two per processed connection). Clients: the laptop on 5 GHz Wi-Fi and a PC on `lan1`. Three runs per cell; the firewall was reloaded after each change.
 
@@ -464,7 +464,7 @@ The page applies a mode with a reboot: WED is a module parameter anyway, and one
 * With the rule changed to offload a connection only after its first 30 packets (the change Zapret Manager makes by itself), zapret processed every connection, and bulk traffic stayed in the hardware: a wired 1 GiB download ran at ~450 Mbit/s with the CPU 90 % idle and bound PPE entries.
 * Switching the operating modes with `tuning set` (throughput, sqm, lowlatency, balanced) kept zapret running: its rules are in their own table `inet zapret`, which the firewall reload does not touch; only the software offloading of the *SQM* mode stopped the ClientHello from reaching `nfqws`.
 * Zapret Manager 5.004 (installer `ZapretManager_LuCI.sh`, zapret installed with its panel action) installed `unzip` from the repository and zapret with its dependencies, and changed the fw4 rule to the 30-packet form by itself. With its strategy v7 (fakes carrying `stun.bin` for every HTTPS host not excluded) zapret processed the ClientHello for wired and Wi-Fi clients in all four modes, 2/2 each; only the first connection within a second of switching to *Maximum throughput* (bridger starting) went unprocessed, the following ones were processed.
-* A real update with *Keep my packages* (`fwupdate-packages request` and `sysupgrade` of the r13 release, as the update button does) kept `/etc/config/zapret`, the zapret lists under `/opt/zapret`, the backups of Zapret Manager (its `/lib/upgrade/keep.d` entry) and its cron jobs, which then call a missing script until it is installed again. The restore installed `unzip` again and listed `zapret` and `luci-app-zapret` as packages to install by hand. Zapret Manager and zapret then installed again without problems, the fw4 rule was changed again, and zapret worked for both clients; Zapret Manager set its base strategy again.
+* A real update with *Keep my packages* (`fwupdate-packages request` and `sysupgrade` of the R13 release, as the update button does) kept `/etc/config/zapret`, the zapret lists under `/opt/zapret`, the backups of Zapret Manager (its `/lib/upgrade/keep.d` entry) and its cron jobs, which then call a missing script until it is installed again. The restore installed `unzip` again and listed `zapret` and `luci-app-zapret` as packages to install by hand. Zapret Manager and zapret then installed again without problems, the fw4 rule was changed again, and zapret worked for both clients; Zapret Manager set its base strategy again.
 * The kernel did not log the `pskb_expand_head()` warning of patch `978` during these tests.
 * Steer of Zapret Manager (its own proxy engine) did not install: `steer-core` depends on `ip-full`, and the image had `ip-tiny` in its world (pulled in by `sqm-scripts` and `ddns-scripts`), so apk refused the swap. `apk add ip-full '!ip-tiny'` fixes it; with `ip-full` in the seed, `make defconfig` drops `ip-tiny` and keeps both dependants. The AmneziaWG module that Steer adds for WARP matches the kernel of the build (same `kernel=` dependency and vermagic).
 
@@ -484,7 +484,7 @@ The page applies a mode with a reboot: WED is a module parameter anyway, and one
 | iperf3 download / upload, no offloading | 767 / 883 Mbit/s, CPU 45–75 % |
 | 8 parallel HTTP clients for 180 s (1 MiB per connection) with the server ending the session with PADT every 15 s | 15,859 connections (88/s, ~740 Mbit/s); the ~75 failures fell into the 10 reconnects; a ping from the router every second missed one second per reconnect and nothing else; no kernel message |
 | Server link down for 12 s | "No response to 5 echo-requests" after 5 s (default keepalive `5 1`), new session as soon as the link was back |
-| sysupgrade with the session up, r15's netifd | no Terminate-Request, no PADT: the router fell silent |
+| sysupgrade with the session up, R15's netifd | no Terminate-Request, no PADT: the router fell silent |
 | sysupgrade with the session up, with the netifd patches | Terminate-Request 4 s after the start, Term-Ack, PADT |
 | Path MTU and MSS through the session (`mtu_fix` on the zone) | 1492-byte packets with DF pass, 1493 get "Frag needed (mtu 1492)" from the router; the server sees MSS 1452 in both SYNs |
 | `ipv6 auto`, then `ipv6 auto` plus an own dhcpv6 interface on `@ppptest` | `ppptest_6` added; with the own interface `ppp6-up` logs "not adding ppptest_6" and one odhcp6c runs on the link. While the `ppptest_6` of the first run was still up, adding the own interface looped ("ubus error: Invalid argument") for about a second, until the session reconnected |
@@ -492,7 +492,7 @@ The page applies a mode with a reboot: WED is a module parameter anyway, and one
 
 The SQM result did not carry over to a PPPoE WAN: the flowtable has `br-lan` and `wan` as devices, and here the PPPoE frames arrive through the bridge, where the fast path did not take the download, while on a PPPoE WAN they arrive on `wan` itself (see the bench below).
 
-On the same image with the owner's DHCP WAN and hardware offloading, nothing else changed against r15: an official kmod (`kmod-dummy`) loads, a 100 MiB download through the PPE counts 104.99 MiB in nlbwmon on both (headers included), and PPE entries go away as before. Closed connections now stay `[OFFLOAD]` in conntrack for about 30 s and then CLOSE (10 s), where r15 put them in TIME_WAIT (120 s) at once: that is the CLOSING state of `986`.
+On the same image with the owner's DHCP WAN and hardware offloading, nothing else changed against R15: an official kmod (`kmod-dummy`) loads, a 100 MiB download through the PPE counts 104.99 MiB in nlbwmon on both (headers included), and PPE entries go away as before. Closed connections now stay `[OFFLOAD]` in conntrack for about 30 s and then CLOSE (10 s), where R15 put them in TIME_WAIT (120 s) at once: that is the CLOSING state of `986`.
 
 **PPPoE WAN on the `wan` port (bench):**
 - **Setup.** A PC sits in line between the ONT and the router:
@@ -515,8 +515,8 @@ On the same image with the owner's DHCP WAN and hardware offloading, nothing els
 | `wan6` moved to `@wan` | `ppp6-up` logs "interface wan6 runs DHCPv6 on this link, not adding wan_6"; one odhcp6c runs on `pppoe-wan`; no new ubus errors in 10 s; a new /56 is delegated |
 | The server's link drops the session frames from the router (PPPoE ethertype) for 15 s, three times | "No response to 5 echo-requests" after 11–13 s: with adaptive echo pppd waits while frames still arrive from the server. The new session came up 4–5 s after the link was back, 21–22 s without internet in all. No PPE entry of the old address was left, no kernel message |
 | The same for 70 s | The server dropped the stale session itself after 30 s. The router had its new session 1 s after the link was back (72 s without internet) |
-| sysupgrade, server with `single-session=deny` that drops a silent session after 30 s (LCP echo 10 s x 3) | With the netifd patches: Terminate-Request and PADT 3.6–4.2 s after the start, no rejected login after the boot, WAN up after 59–68 s. r15 sent nothing, but the server had dropped the session before the router's first PADI, so the 30 s server hides the difference |
-| The same, server drops a silent session after 150 s (LCP echo 30 s x 5) | **r15 → r15:** 46 logins rejected ("second session denied") over 153 s, WAN up after 215 s. **r15 → test image** (r15's netifd runs the sysupgrade): 38 over 127 s, 191 s. **Test image → r15 or test image:** Terminate-Request and PADT after about 4 s, no rejection, 60–68 s. This is the "PPPoE authentication error after updating" of r10 |
+| sysupgrade, server with `single-session=deny` that drops a silent session after 30 s (LCP echo 10 s x 3) | With the netifd patches: Terminate-Request and PADT 3.6–4.2 s after the start, no rejected login after the boot, WAN up after 59–68 s. R15 sent nothing, but the server had dropped the session before the router's first PADI, so the 30 s server hides the difference |
+| The same, server drops a silent session after 150 s (LCP echo 30 s x 5) | **R15 → R15:** 46 logins rejected ("second session denied") over 153 s, WAN up after 215 s. **R15 → test image** (R15's netifd runs the sysupgrade): 38 over 127 s, 191 s. **Test image → R15 or test image:** Terminate-Request and PADT after about 4 s, no rejection, 60–68 s. This is the "PPPoE authentication error after updating" of R10 |
 | IPv6 of a client (the laptop routed to the server's ULA by hand) | 658 Mbit/s up, 600 down, `[HW_OFFLOAD]`, bound IPv6 PPE entries |
 | Internet through the router, to a speedtest server about 10 ms away (`speedtest-go` 1.7.10, 12–16 connections) | download from the laptop 509–588 Mbit/s, from the PC directly 566–586, from the router itself 546–585 (36–83 % idle): the tariff of about 600 at two servers. The upload figures of `speedtest-go` contradicted each other and are left out |
 | Internet to a CDN 10 ms away, 8 and 1 TCP streams, PPPoE and DHCP WAN in the same hour | laptop 395–464 Mbit/s (PPPoE) and 394–477 (DHCP) with 8 streams, 188–281 with one; the PC directly 590 and 518. The router 64–100 % idle with all flows in the PPE |
@@ -577,11 +577,11 @@ Bulk traffic does not suffer. Many new UDP flows, as with torrents, multiply the
 **The package default** (watchcat 1-r25, `/rom/etc/config/watchcat`): `ping_reboot` with `pinghosts '8.8.8.8'` and `period '6h'`, so the router reboots after six hours without a reply from one host.
 
 **Why change it:**
-- In a report on r14 a PPPoE session stayed up without IP traffic for up to 56 minutes, until the user restarted `wan`. On the bench of [section 15](#15-pppoe-through-the-router-lab) the router recovered by itself once the traffic came back, but a real ISP may not resume it.
+- In a report on R14 a PPPoE session stayed up without IP traffic for up to 56 minutes, until the user restarted `wan`. On the bench of [section 15](#15-pppoe-through-the-router-lab) the router recovered by itself once the traffic came back, but a real ISP may not resume it.
 - One host is fragile. When an ISP or a route drops `8.8.8.8` for six hours, the router reboots although the internet works. `watchcat.sh` counts a check as passed when any of its hosts answers.
 - A reboot does not end an outage at the ISP.
 
-**Setup** (2026-11-27, the router on r16 with a DHCP WAN): the functions and the main loop of a copy of `/usr/bin/watchcat.sh` (1-r25), run from `/tmp` with real pings. `ifup`, `logger` and every other action of the copy were replaced by scripts that only print. For PPPoE the answers of netifd were replaced (`__NETWORK_CACHE`, `ubus`, `ifstatus`). The router's own watchcat and its configuration stayed as they were.
+**Setup** (2026-11-27, the router on R16 with a DHCP WAN): the functions and the main loop of a copy of `/usr/bin/watchcat.sh` (1-r25), run from `/tmp` with real pings. `ifup`, `logger` and every other action of the copy were replaced by scripts that only print. For PPPoE the answers of netifd were replaced (`__NETWORK_CACHE`, `ubus`, `ifstatus`). The router's own watchcat and its configuration stayed as they were.
 
 | Case | Result |
 |---|---|
@@ -718,7 +718,7 @@ and the backups cover the outage.
 
 ### After a reboot
 
-**Router test** (2026-12-07, Redmi AX6S on the r17 candidate, `https-dns-proxy`
+**Router test** (2026-12-07, Redmi AX6S on the R17 candidate, `https-dns-proxy`
 2026.10.19-r1 with `0002`/`0003`): two reboots, the boot log of dnsmasq and the service read
 afterwards.
 - **As shipped:** on a reboot the service ran its usual stop, which restored and committed the
