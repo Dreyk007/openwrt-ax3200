@@ -130,6 +130,15 @@ function bridger_hw_flows() {
 	return count(text, 'in_hw');
 }
 
+// The governors of the kernel but userspace, which needs a program that sets the clock. A kernel
+// without frequency scaling (the QEMU twin of the build) has none: then those of the modes, or
+// no settings of the user's own would be accepted there.
+function governors() {
+	const list = filter(split(read_trim(CPUFREQ + 'scaling_available_governors') || '', ' '),
+		(g) => g != '' && g != 'userspace');
+	return length(list) ? list : [ 'schedutil', 'performance' ];
+}
+
 function json_file(path) {
 	const s = readfile(path);
 	if (s == null)
@@ -186,7 +195,7 @@ function status() {
 		reboot_required: wed_running != null && (wed_running == 'Y') != cur.wed,
 		bridger_running: sh('pidof bridger') == 0,
 		governor_running: read_trim(CPUFREQ + 'scaling_governor'),
-		governors: filter(split(read_trim(CPUFREQ + 'scaling_available_governors') || '', ' '), (g) => g != '' && g != 'userspace'),
+		governors: governors(),
 		freq_khz: +(read_trim(CPUFREQ + 'scaling_cur_freq') || 0),
 		cpu_stat: split(readfile('/proc/stat') || '', '\n')[0],
 		ppe_bound: count(readfile('/sys/kernel/debug/ppe0/bind'), ' BND '),
@@ -214,9 +223,8 @@ function validate(s) {
 		governor: s.governor,
 		sqm: s.sqm ? true : false
 	};
-	const governors = split(read_trim(CPUFREQ + 'scaling_available_governors') || '', ' ');
 	if (!(out.offload in [ 'none', 'software', 'hardware' ]) || !(out.steering in [ '0', '1', '2' ]) ||
-	    !(out.governor in governors) || out.governor == 'userspace')
+	    !(out.governor in governors()))
 		return null;
 	return out;
 }

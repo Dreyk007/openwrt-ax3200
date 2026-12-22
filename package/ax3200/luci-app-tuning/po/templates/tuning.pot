@@ -67,6 +67,9 @@ msgstr ""
 msgid "Changing a setting here switches to the Custom mode."
 msgstr ""
 
+msgid "Close"
+msgstr ""
+
 msgid "Cons"
 msgstr ""
 
@@ -83,9 +86,6 @@ msgid "Download, Mbit/s"
 msgstr ""
 
 msgid "Enter the download and upload rates for SQM."
-msgstr ""
-
-msgid "Error: %s"
 msgstr ""
 
 msgid "Even in this mode a large download to another Wi-Fi device raises the latency of the others."
@@ -151,6 +151,9 @@ msgstr ""
 msgid "Pros"
 msgstr ""
 
+msgid "Pros and cons"
+msgstr ""
+
 msgid "Reboot now"
 msgstr ""
 
@@ -181,10 +184,16 @@ msgstr ""
 msgid "Saves energy when the network is idle (schedutil governor)."
 msgstr ""
 
+msgid "Saving the settings…"
+msgstr ""
+
 msgid "Set 85–95% of the speeds measured without SQM, e.g. with a bufferbloat test:"
 msgstr ""
 
 msgid "Sets flow offloading, WED, bridger, packet steering, the CPU frequency governor and SQM together, as modes tested on this router."
+msgstr ""
+
+msgid "Settings to change: %d."
 msgstr ""
 
 msgid "Slightly lower latency when the network is quiet: the CPU stays at its maximum clock (performance governor)."
@@ -202,10 +211,10 @@ msgstr ""
 msgid "The router runs about 2 °C warmer (performance governor)."
 msgstr ""
 
-msgid "Upload, Mbit/s"
+msgid "The settings were not applied: %s"
 msgstr ""
 
-msgid "Used only when SQM is on: in the SQM mode or under Advanced."
+msgid "Upload, Mbit/s"
 msgstr ""
 
 msgid "VR streaming from a wired PC to a headset, online gaming over Wi-Fi."
@@ -238,13 +247,19 @@ msgstr ""
 msgid "bridger rules in hardware"
 msgstr ""
 
-msgid "conservative (changes the frequency in small steps)"
+msgid "conservative (small steps)"
 msgstr ""
 
 msgid "hardware (PPE)"
 msgstr ""
 
 msgid "mode 1 (Ethernet and Wi-Fi on separate cores)"
+msgstr ""
+
+msgid "mode 1 (separate cores)"
+msgstr ""
+
+msgid "mode 2 (both cores)"
 msgstr ""
 
 msgid "mode 2 (received packets spread over both cores)"
@@ -259,13 +274,13 @@ msgstr ""
 msgid "on"
 msgstr ""
 
-msgid "ondemand (samples the load periodically)"
+msgid "ondemand (samples the load)"
 msgstr ""
 
-msgid "performance (always the maximum frequency)"
+msgid "performance (always maximum)"
 msgstr ""
 
-msgid "powersave (always the minimum frequency)"
+msgid "powersave (always minimum)"
 msgstr ""
 
 msgid "recommended"

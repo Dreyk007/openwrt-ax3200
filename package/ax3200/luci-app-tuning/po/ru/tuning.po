@@ -70,6 +70,9 @@ msgstr "Изменения"
 msgid "Changing a setting here switches to the Custom mode."
 msgstr "Изменение любой настройки здесь переключает на режим «Ручной»."
 
+msgid "Close"
+msgstr "Закрыть"
+
 msgid "Cons"
 msgstr "Минусы"
 
@@ -87,9 +90,6 @@ msgstr "Скачивание, Мбит/с"
 
 msgid "Enter the download and upload rates for SQM."
 msgstr "Укажите скорости скачивания и отдачи для SQM."
-
-msgid "Error: %s"
-msgstr "Ошибка: %s"
 
 msgid "Even in this mode a large download to another Wi-Fi device raises the latency of the others."
 msgstr "Даже в этом режиме большая загрузка на другое устройство Wi-Fi поднимает задержку у остальных."
@@ -154,6 +154,9 @@ msgstr "Распределение пакетов по ядрам"
 msgid "Pros"
 msgstr "Плюсы"
 
+msgid "Pros and cons"
+msgstr "Плюсы и минусы"
+
 msgid "Reboot now"
 msgstr "Перезагрузить"
 
@@ -184,11 +187,17 @@ msgstr "Скорости SQM: %s / %s Мбит/с"
 msgid "Saves energy when the network is idle (schedutil governor)."
 msgstr "Экономит энергию, когда сеть простаивает (регулятор schedutil)."
 
+msgid "Saving the settings…"
+msgstr "Сохраняем настройки…"
+
 msgid "Set 85–95% of the speeds measured without SQM, e.g. with a bufferbloat test:"
 msgstr "Укажите 85–95% от скоростей, измеренных без SQM, например тестом bufferbloat:"
 
 msgid "Sets flow offloading, WED, bridger, packet steering, the CPU frequency governor and SQM together, as modes tested on this router."
 msgstr "Задаёт ускорение потоков, WED, bridger, распределение пакетов по ядрам, регулятор частоты CPU и SQM вместе — режимами, проверенными на этом роутере."
+
+msgid "Settings to change: %d."
+msgstr "Изменится настроек: %d."
 
 msgid "Slightly lower latency when the network is quiet: the CPU stays at its maximum clock (performance governor)."
 msgstr "Чуть ниже задержка, когда сеть не нагружена: CPU всё время работает на максимальной частоте (регулятор performance)."
@@ -205,11 +214,11 @@ msgstr "Роутер перезагружается."
 msgid "The router runs about 2 °C warmer (performance governor)."
 msgstr "Роутер теплее примерно на 2 °C (регулятор performance)."
 
+msgid "The settings were not applied: %s"
+msgstr "Настройки не применены: %s"
+
 msgid "Upload, Mbit/s"
 msgstr "Отдача, Мбит/с"
-
-msgid "Used only when SQM is on: in the SQM mode or under Advanced."
-msgstr "Используются, только когда SQM включён: в режиме SQM или в «Расширенных»."
 
 msgid "VR streaming from a wired PC to a headset, online gaming over Wi-Fi."
 msgstr "VR-стриминг с проводного ПК на шлем, онлайн-игры по Wi-Fi."
@@ -241,14 +250,20 @@ msgstr "bridger пересылает трафик аппаратно тольк�
 msgid "bridger rules in hardware"
 msgstr "Правил bridger в оборудовании"
 
-msgid "conservative (changes the frequency in small steps)"
-msgstr "conservative (меняет частоту небольшими шагами)"
+msgid "conservative (small steps)"
+msgstr "conservative (плавно)"
 
 msgid "hardware (PPE)"
 msgstr "аппаратное (PPE)"
 
 msgid "mode 1 (Ethernet and Wi-Fi on separate cores)"
 msgstr "режим 1 (Ethernet и Wi-Fi на разных ядрах)"
+
+msgid "mode 1 (separate cores)"
+msgstr "режим 1 (разные ядра)"
+
+msgid "mode 2 (both cores)"
+msgstr "режим 2 (оба ядра)"
 
 msgid "mode 2 (received packets spread over both cores)"
 msgstr "режим 2 (принятые пакеты распределяются по обоим ядрам)"
@@ -262,14 +277,14 @@ msgstr "выкл"
 msgid "on"
 msgstr "вкл"
 
-msgid "ondemand (samples the load periodically)"
-msgstr "ondemand (периодически оценивает нагрузку)"
+msgid "ondemand (samples the load)"
+msgstr "ondemand (опрос нагрузки)"
 
-msgid "performance (always the maximum frequency)"
-msgstr "performance (всегда максимальная частота)"
+msgid "performance (always maximum)"
+msgstr "performance (максимум)"
 
-msgid "powersave (always the minimum frequency)"
-msgstr "powersave (всегда минимальная частота)"
+msgid "powersave (always minimum)"
+msgstr "powersave (минимум)"
 
 msgid "recommended"
 msgstr "рекомендуется"
@@ -278,7 +293,7 @@ msgid "running: %s"
 msgstr "сейчас: %s"
 
 msgid "schedutil (follows the load)"
-msgstr "schedutil (следует за нагрузкой)"
+msgstr "schedutil (по нагрузке)"
 
 msgid "software"
 msgstr "программное"

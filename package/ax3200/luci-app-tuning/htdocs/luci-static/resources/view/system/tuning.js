@@ -16,6 +16,9 @@ const callReboot = rpc.declare({ object: 'system', method: 'reboot', expect: { r
 
 const SETTINGS = [ 'offload', 'wed', 'bridger', 'steering', 'governor', 'sqm' ];
 
+/* Bootstrap shows lists in sections without bullets */
+const LIST_STYLE = 'margin:.3em 0 .3em 1.4em; list-style:disc';
+
 /* Every mode change is applied with a reboot: one simple rule instead of settings that apply at once
    and WED, which needs a reboot anyway */
 function REBOOT_NOTE() {
@@ -109,16 +112,21 @@ function settingLabels() {
 				'0': _('off'),
 				'1': _('mode 1 (Ethernet and Wi-Fi on separate cores)'),
 				'2': _('mode 2 (received packets spread over both cores)')
+			},
+			/* shorter, for the list of values: it has to fit on a phone */
+			options: {
+				'1': _('mode 1 (separate cores)'),
+				'2': _('mode 2 (both cores)')
 			}
 		},
 		governor: {
 			title: _('CPU frequency governor'),
 			values: {
 				schedutil: _('schedutil (follows the load)'),
-				performance: _('performance (always the maximum frequency)'),
-				ondemand: _('ondemand (samples the load periodically)'),
-				conservative: _('conservative (changes the frequency in small steps)'),
-				powersave: _('powersave (always the minimum frequency)')
+				performance: _('performance (always maximum)'),
+				ondemand: _('ondemand (samples the load)'),
+				conservative: _('conservative (small steps)'),
+				powersave: _('powersave (always minimum)')
 			}
 		},
 		sqm: { title: _('SQM (CAKE on the WAN)'), values: onoff }
@@ -139,6 +147,14 @@ function valueText(labels, key, value) {
 
 function sameSettings(a, b) {
 	return SETTINGS.every(function(k) { return String(a[k]) == String(b[k]); });
+}
+
+/* The rates the user set before, in kbit/s. Those of the example configuration that sqm-scripts
+ * installs are nobody's: the fields stay empty, so that they are not applied unseen. */
+function sqmRatesSet(status) {
+	const s = status.sqm;
+	const dl = s.saved_download || s.download || 0, ul = s.saved_upload || s.upload || 0;
+	return (!status.settings.sqm && dl == 85000 && ul == 10000) ? [ 0, 0 ] : [ dl, ul ];
 }
 
 function cpuBusy(prev, cur) {
@@ -187,8 +203,10 @@ return view.extend({
 		this.labels = settingLabels();
 		this.selected = this.status.profile;
 		this.custom = Object.assign({}, this.status.settings);
-		this.dl = Math.round((this.status.sqm.saved_download || this.status.sqm.download || 0) / 1000);
-		this.ul = Math.round((this.status.sqm.saved_upload || this.status.sqm.upload || 0) / 1000);
+		const rates = sqmRatesSet(this.status);
+		this.dl = Math.round(rates[0] / 1000);
+		this.ul = Math.round(rates[1] / 1000);
+		this.unfolded = {};
 		this.cpu = null;
 		this.prevStat = this.status.cpu_stat;
 
@@ -200,8 +218,11 @@ return view.extend({
 			E('div', { 'id': 'tuning-reboot' }),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Current state')), E('div', { 'id': 'tuning-state' }) ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Modes')), E('div', { 'id': 'tuning-cards' }) ]),
-			E('div', { 'class': 'cbi-section', 'id': 'tuning-sqm' }),
-			E('details', { 'class': 'cbi-section' }, [
+			this.status.sqm.available ? '' : E('div', { 'class': 'cbi-section' }, [
+				E('h3', _('SQM rates')),
+				E('p', { 'class': 'cbi-section-descr' }, _('SQM needs the sqm-scripts package.'))
+			]),
+			E('details', { 'class': 'cbi-section', 'id': 'tuning-individual' }, [
 				E('summary', { 'style': 'cursor:pointer' }, _('Advanced: individual settings')),
 				E('p', { 'class': 'cbi-section-descr' }, _('Changing a setting here switches to the Custom mode.')),
 				E('div', { 'id': 'tuning-advanced' })
@@ -249,7 +270,6 @@ return view.extend({
 		this.renderReboot();
 		this.renderState();
 		this.renderCards();
-		this.renderSqm();
 		this.renderAdvanced();
 		this.renderChanges();
 	},
@@ -301,6 +321,35 @@ return view.extend({
 		dom.content(this.node('tuning-state'), [ table ].concat(warn));
 	},
 
+	/* Draws the page again after another mode was chosen. The cards above get shorter or longer:
+	 * the page is scrolled so that the card or row that was used (a selector) stays under the
+	 * pointer, and the radio button of a card gets the focus back. */
+	refreshKeeping: function(selector) {
+		const before = this.root.querySelector(selector);
+		const top = before.getBoundingClientRect().top;
+		const focused = before.contains(document.activeElement);
+
+		this.refresh();
+
+		const after = this.root.querySelector(selector);
+		if (focused && after != before)
+			after.querySelector('input[type="radio"]').focus({ preventScroll: true });
+		window.scrollBy({ top: after.getBoundingClientRect().top - top, behavior: 'instant' });
+	},
+
+	selectMode: function(id) {
+		if (id == 'custom') {
+			if (sameSettings(this.custom, this.profiles[this.status.profile] || {}))
+				this.custom = Object.assign({}, this.status.settings);
+			this.node('tuning-individual').open = true;
+		}
+		if (id == this.selected)
+			return;
+		this.selected = id;
+		this.refreshKeeping('[data-mode="' + id + '"]');
+	},
+
+	/* The selected mode shows everything and its Apply button, the others fold their pros and cons */
 	renderCards: function() {
 		const self = this;
 		const ids = this.order.concat([ 'custom' ]);
@@ -310,112 +359,136 @@ return view.extend({
 			const selected = (id == self.selected);
 			const active = (id == self.status.profile);
 			const list = function(items, sign) {
-				return items.length ? E('ul', { 'style': 'margin:.3em 0 .3em 1.2em' }, items.map(function(i) {
-					return E('li', {}, sign + ' ' + i);
+				/* the sign is the marker: Footstrap would draw a bullet in front of it */
+				return items.length ? E('ul', { 'style': 'margin:.3em 0 .3em .2em; padding:0; list-style:none' }, items.map(function(i) {
+					return E('li', { 'style': 'padding-left:.85em; text-indent:-.85em' }, sign + ' ' + i);
 				})) : '';
 			};
-
-			return E('div', {
-				'class': 'cbi-section-node',
-				'style': 'border:2px solid ' + (selected ? 'var(--primary-color-high, #0069d6)' : 'var(--border-color-medium, #ccc)') +
-					'; border-radius:6px; padding:.7em 1em; margin:.6em 0; cursor:pointer',
-				'click': function() {
-					self.selected = id;
-					if (id == 'custom') {
-						if (sameSettings(self.custom, self.profiles[self.status.profile] || {}))
-							self.custom = Object.assign({}, self.status.settings);
-						self.root.querySelector('details').open = true;
-					}
-					self.refresh();
-				}
-			}, [
-				E('div', { 'style': 'display:flex; align-items:center; gap:.6em' }, [
-					E('input', { 'type': 'radio', 'name': 'tuning-mode', 'checked': selected ? '' : null }),
-					E('strong', { 'style': 'font-size:110%' }, t.title),
-					t.badge ? E('span', { 'class': 'label notice' }, t.badge) : '',
-					active ? E('span', { 'class': 'label success' }, _('active')) : ''
-				]),
-				E('p', { 'style': 'margin:.4em 0' }, (id == 'custom') ? t.who : [ E('em', _('Recommended for:')), ' ', t.who ]),
-				(id != 'custom') ? E('p', { 'style': 'margin:.2em 0; opacity:.8' }, self.summary(self.profiles[id])) : '',
+			const facts = [
 				t.pros.length ? E('div', [ E('strong', _('Pros')), list(t.pros, '+') ]) : '',
 				t.cons.length ? E('div', [ E('strong', _('Cons')), list(t.cons, '−') ]) : '',
 				E('div', {}, t.warnings.map(function(w) {
 					return E('div', { 'class': 'alert-message warning', 'style': 'margin:.3em 0; padding:.3em .6em' }, w);
 				}))
+			];
+			const folded = !selected && (t.pros.length || t.cons.length || t.warnings.length);
+
+			return E('div', {
+				'class': 'cbi-section-node',
+				'data-mode': id,
+				'style': 'border:2px solid ' + (selected ? 'var(--primary-color-high, #0069d6)' : 'var(--border-color-medium, #ccc)') +
+					'; border-radius:6px; padding:.7em 1em; margin:.6em 0' + (selected ? '' : '; cursor:pointer'),
+				'click': function(ev) {
+					/* the fields, the link and the button in the selected card are not the card */
+					if (!ev.target.closest('a, button, label, input:not([type="radio"])'))
+						self.selectMode(id);
+				}
+			}, [
+				E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.3em .4em' }, [
+					E('input', { 'type': 'radio', 'name': 'tuning-mode', 'aria-label': t.title, 'checked': selected ? '' : null }),
+					E('strong', { 'style': 'font-size:110%' }, t.title),
+					/* one group: on a phone the badges move below the title together */
+					(t.badge || active) ? E('span', { 'style': 'display:flex; flex-wrap:wrap; gap:.3em .4em' }, [
+						t.badge ? E('span', { 'class': 'label notice' }, t.badge) : '',
+						active ? E('span', { 'class': 'label success' }, _('active')) : ''
+					]) : ''
+				]),
+				E('p', { 'style': 'margin:.4em 0' }, (id == 'custom') ? t.who : [ E('em', _('Recommended for:')), ' ', t.who ]),
+				(id != 'custom') ? E('p', { 'style': 'margin:.2em 0; opacity:.8' }, self.summary(self.profiles[id])) : '',
+				...(folded ? [ E('details', {
+					'style': 'margin:.4em 0 0',
+					'open': self.unfolded[id] ? '' : null,
+					'toggle': function(ev) { self.unfolded[id] = ev.target.open; }
+				}, [
+					/* unfolding is not choosing: the click does not reach the card */
+					E('summary', { 'style': 'cursor:pointer', 'click': function(ev) { ev.stopPropagation(); } }, _('Pros and cons')),
+					E('div', { 'style': 'margin-top:.4em' }, facts)
+				]) ] : facts),
+				(selected && self.target().sqm && self.status.sqm.available) ? self.sqmRates() : '',
+				selected ? E('div', { 'id': 'tuning-card-apply' }) : ''
 			]);
 		}));
 	},
 
-	renderSqm: function() {
+	/* the rates of SQM, inside the selected card while its settings have SQM on */
+	sqmRates: function() {
 		const self = this;
-		const node = this.node('tuning-sqm');
-		const on = !!this.target().sqm;
-
-		if (!this.status.sqm.available) {
-			dom.content(node, [ E('h3', _('SQM rates')), E('p', { 'class': 'cbi-section-descr' }, _('SQM needs the sqm-scripts package.')) ]);
-			return;
-		}
-
-		const input = function(value, cb) {
-			return E('input', {
-				'type': 'number', 'min': '1', 'step': '1', 'class': 'cbi-input-text', 'value': value || '',
-				'disabled': on ? null : '',
-				'input': function(ev) { cb(+ev.target.value || 0); self.renderChanges(); }
-			});
+		const row = function(id, title, value, cb) {
+			return E('div', { 'style': 'flex:0 1 210px' }, [
+				E('label', { 'for': id, 'style': 'display:block; width:auto; float:none; padding:0; margin:0 0 .2em; text-align:left' }, title),
+				E('input', {
+					'type': 'number', 'min': '1', 'step': '1', 'id': id, 'class': 'cbi-input-text', 'value': value || '',
+					'style': 'width:100%; min-width:0; box-sizing:border-box',
+					'input': function(ev) { cb(+ev.target.value || 0); self.renderChanges(); }
+				})
+			]);
 		};
 
-		dom.content(node, [
-			E('h3', _('SQM rates')),
-			E('p', { 'class': 'cbi-section-descr' }, on ? [
+		return E('div', { 'style': 'margin:.8em 0 .2em' }, [
+			E('strong', _('SQM rates')),
+			E('p', { 'style': 'margin:.3em 0 .6em' }, [
 				_('Set 85–95% of the speeds measured without SQM, e.g. with a bufferbloat test:'), ' ',
 				E('a', { 'href': 'https://www.waveform.com/tools/bufferbloat', 'target': '_blank', 'rel': 'noreferrer' }, 'waveform.com/tools/bufferbloat'), '.'
-			] : _('Used only when SQM is on: in the SQM mode or under Advanced.')),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Download, Mbit/s')),
-				E('div', { 'class': 'cbi-value-field' }, input(this.dl, function(v) { self.dl = v; }))
 			]),
-			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Upload, Mbit/s')),
-				E('div', { 'class': 'cbi-value-field' }, input(this.ul, function(v) { self.ul = v; }))
+			E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em' }, [
+				row('tuning-sqm-download', _('Download, Mbit/s'), this.dl, function(v) { self.dl = v; }),
+				row('tuning-sqm-upload', _('Upload, Mbit/s'), this.ul, function(v) { self.ul = v; })
 			])
 		]);
 	},
 
+	/* The lists are built once and only change their values: Footstrap draws lists of its own in
+	 * place of them, which follow the values. */
 	renderAdvanced: function() {
-		const self = this;
+		const node = this.node('tuning-advanced');
 		const t = this.target();
+
+		if (!node.firstChild)
+			dom.content(node, this.settingLists());
+		SETTINGS.forEach(L.bind(function(key) {
+			this.node('tuning-set-' + key).value = String(t[key]);
+		}, this));
+	},
+
+	settingLists: function() {
+		const self = this;
 		const L1 = this.labels;
 		const governors = this.status.governors && this.status.governors.length ? this.status.governors : [ 'schedutil', 'performance' ];
 
 		const select = function(key, options) {
-			return E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, L1[key].title),
+			const id = 'tuning-set-' + key;
+			return E('div', { 'class': 'cbi-value', 'data-setting': key }, [
+				E('label', { 'class': 'cbi-value-title', 'for': id }, L1[key].title),
 				E('div', { 'class': 'cbi-value-field' }, E('select', {
 					'class': 'cbi-input-select',
+					'id': id,
+					/* as wide as the longest value: Bootstrap cuts it at 210px */
+					'style': 'width:auto; max-width:100%',
 					'change': function(ev) {
 						const v = ev.target.value;
-						self.custom = Object.assign({}, t);
+						self.custom = Object.assign({}, self.target());
 						self.custom[key] = (v == 'true') ? true : (v == 'false') ? false : v;
 						self.selected = 'custom';
 						for (let i = 0; i < self.order.length; i++)
 							if (sameSettings(self.custom, self.profiles[self.order[i]]))
 								self.selected = self.order[i];
-						self.refresh();
+						self.refreshKeeping('[data-setting="' + key + '"]');
 					}
 				}, options.map(function(o) {
-					return E('option', { 'value': String(o), 'selected': String(t[key]) == String(o) ? '' : null }, valueText(L1, key, o));
+					return E('option', { 'value': String(o) },
+						(L1[key].options && L1[key].options[String(o)]) || valueText(L1, key, o));
 				})))
 			]);
 		};
 
-		dom.content(this.node('tuning-advanced'), [
+		return [
 			select('offload', [ 'hardware', 'software', 'none' ]),
 			select('wed', [ true, false ]),
 			select('bridger', [ false, true ]),
 			select('steering', [ '2', '1', '0' ]),
 			select('governor', governors),
 			select('sqm', [ false, true ])
-		]);
+		];
 	},
 
 	changes: function() {
@@ -426,27 +499,54 @@ return view.extend({
 				out.push('%s: %s → %s'.format(L1[k].title, valueText(L1, k, cur[k]), valueText(L1, k, t[k])));
 		});
 		if (t.sqm && (!cur.sqm || this.dl * 1000 != this.status.sqm.download || this.ul * 1000 != this.status.sqm.upload))
-			out.push(_('SQM rates: %s / %s Mbit/s').format(this.dl, this.ul));
+			out.push(_('SQM rates: %s / %s Mbit/s').format(this.dl || '?', this.ul || '?'));
 		return out;
+	},
+
+	/* settings of the chosen mode that do not work together, as warning boxes */
+	conflicts: function() {
+		const t = this.target();
+		const codes = [];
+		if (t.sqm && t.offload == 'hardware')
+			codes.push('sqm_hw_offload');
+		if (t.bridger && !t.wed)
+			codes.push('bridger_without_wed');
+		return codes.map(function(code) {
+			return E('div', { 'class': 'alert-message warning' }, warningText(code));
+		});
 	},
 
 	renderChanges: function() {
 		const ch = this.changes();
-		const t = this.target();
 		const items = [];
 
 		if (!ch.length)
 			items.push(E('p', _('No changes.')));
 		else
-			items.push(E('ul', { 'style': 'margin-left:1.2em' }, ch.map(function(c) { return E('li', c); })));
+			items.push(E('ul', { 'style': LIST_STYLE }, ch.map(function(c) { return E('li', c); })));
 		if (ch.length)
 			items.push(E('div', { 'class': 'alert-message warning' }, REBOOT_NOTE()));
-		if (t.sqm && t.offload == 'hardware')
-			items.push(E('div', { 'class': 'alert-message warning' }, warningText('sqm_hw_offload')));
-		if (t.bridger && !t.wed)
-			items.push(E('div', { 'class': 'alert-message warning' }, warningText('bridger_without_wed')));
 
-		dom.content(this.node('tuning-changes'), items);
+		dom.content(this.node('tuning-changes'), items.concat(this.conflicts()));
+		this.renderCardApply(ch.length);
+	},
+
+	/* the same button as at the end of the page, right where the mode was chosen */
+	renderCardApply: function(count) {
+		const node = this.node('tuning-card-apply');
+		if (!node || node.getAttribute('data-count') == count)
+			return;
+		node.setAttribute('data-count', count);
+		dom.content(node, count ? E('div', {
+			'style': 'margin:.8em 0 .2em; padding-top:.7em; border-top:1px solid var(--border-color-medium, #ccc); ' +
+				'display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.6em 1em'
+		}, [
+			E('span', { 'style': 'flex:1 1 14em' }, [ _('Settings to change: %d.').format(count), ' ', REBOOT_NOTE() ]),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action important',
+				'click': ui.createHandlerFn(this, 'handleApplyClick')
+			}, _('Apply'))
+		]) : null);
 	},
 
 	pollStatus: function() {
@@ -468,6 +568,11 @@ return view.extend({
 		const t = this.target();
 
 		if (t.sqm && (!(this.dl > 0) || !(this.ul > 0))) {
+			const empty = this.node((this.dl > 0) ? 'tuning-sqm-upload' : 'tuning-sqm-download');
+			if (empty) {
+				empty.scrollIntoView({ block: 'center' });
+				empty.focus({ preventScroll: true });
+			}
 			ui.addTimeLimitedNotification(null, E('p', _('Enter the download and upload rates for SQM.')), 5000, 'warning');
 			return;
 		}
@@ -478,35 +583,37 @@ return view.extend({
 
 		const ch = this.changes();
 		ui.showModal(_('Apply the mode'), [
-			ch.length ? E('ul', { 'style': 'margin-left:1.2em' }, ch.map(function(c) { return E('li', c); })) : '',
+			ch.length ? E('ul', { 'style': LIST_STYLE }, ch.map(function(c) { return E('li', c); })) : '',
+			...this.conflicts(),
 			E('p', REBOOT_NOTE()),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
-				E('button', { 'class': 'btn cbi-button-apply', 'click': ui.createHandlerFn(this, function() {
-					ui.hideModal();
-					return this.doApply().then(L.bind(function(res) {
-						if (res && res.result == 'ok')
-							return this.handleReboot();
-					}, this));
+			E('div', { 'class': 'right', 'style': 'display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.6em' }, [
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+				E('button', { 'class': 'btn cbi-button cbi-button-action important', 'click': ui.createHandlerFn(this, function() {
+					/* the buttons are at the end of a long page: what happens stays in the dialog */
+					ui.showModal(_('Apply the mode'), [ E('p', { 'class': 'spinning' }, _('Saving the settings…')) ]);
+					return this.doApply().then(L.bind(this.handleReboot, this)).catch(function(err) {
+						ui.showModal(_('Apply the mode'), [
+							E('p', { 'class': 'alert-message warning' }, _('The settings were not applied: %s').format(err.message || err)),
+							E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
+						]);
+					});
 				}) }, _('Apply and reboot'))
 			])
 		]);
 	},
 
+	/* rejects with the reason when the router refuses the settings */
 	doApply: function() {
 		const settings = (this.selected == 'custom') ? this.custom : {};
 
 		return callApply(this.selected, settings, this.dl * 1000, this.ul * 1000).then(L.bind(function(res) {
-			if (!res || res.error) {
-				ui.addNotification(null, E('p', _('Error: %s').format(res ? res.error : '?')), 'danger');
-				return res;
-			}
+			if (!res || res.error)
+				throw new Error(res ? res.error : '?');
 			return callStatus().then(L.bind(function(s) {
 				this.status = s;
 				this.selected = s.profile;
 				this.custom = Object.assign({}, s.settings);
 				this.refresh();
-				return res;
 			}, this));
 		}, this));
 	},

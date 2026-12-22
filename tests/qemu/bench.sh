@@ -713,9 +713,10 @@ doh_forwarding_generated() {
 t_doh_forwarding() { wait_for 60 doh_forwarding_generated; }
 t_ntp_setting() { r 'test "$(uci -q get system.ntp.enable_server)" = 1 && uci -q get system.ntp.server | grep -q openwrt.pool.ntp.org'; }
 t_ntp_response() {
-    # One lost UDP packet should not fail the run: up to three tries of the 5 s timeout.
+    # Without the internet ntpd answers nobody for about 20 s at a time while it looks up its
+    # servers: up to eight tries of the 5 s timeout.
     local try out
-    for try in 1 2 3; do
+    for try in 1 2 3 4 5 6 7 8; do
         if out="$(nsx lan python3 -I -c '
 import socket, struct, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -725,13 +726,24 @@ data = s.recv(512)
 mode, seconds = data[0] & 7, struct.unpack("!I", data[40:44])[0]
 print("mode", mode, "transmit", seconds)
 sys.exit(0 if mode == 4 and seconds else 1)' 2>&1)"; then
-            [ "$try" -eq 1 ] || info "NTP server answered on try $try of 3"
+            [ "$try" -eq 1 ] || info "NTP server answered on try $try of 8"
             return 0
         fi
     done
     printf '%s\n' "$out"
     return 1
 }
+t_tuning_custom() { # armsr has no frequency scaling: the governors of the modes must do
+    local custom='{"offload":"software","wed":true,"bridger":false,"steering":"2","governor":"schedutil","sqm":false}'
+    r "ubus call luci.tuning apply '{\"profile\":\"custom\",\"settings\":$custom,\"sqm_download\":0,\"sqm_upload\":0}'" |
+        grep -q '"result": "ok"' || return 1
+    r 'ubus call luci.tuning status' | python3 -c 'import json, sys
+s = json.load(sys.stdin)
+assert s["profile"] == "custom" and s["settings"]["offload"] == "software", json.dumps(s)[:500]' || return 1
+    r "ubus call luci.tuning apply '{\"profile\":\"balanced\",\"settings\":{},\"sqm_download\":0,\"sqm_upload\":0}'" >/dev/null || return 1
+    r 'ubus call luci.tuning status' | grep -q '"profile": "balanced"'
+}
+
 t_packet_steering_devices() { r 'test -d /sys/class/net/eth0/queues/rx-0 && test -d /sys/class/net/eth1/queues/rx-0'; }
 t_packet_steering_default() { r 'test "$(uci -q get network.globals.packet_steering)" = 2'; }
 
@@ -4628,6 +4640,7 @@ if r '[ -x /www/cgi-bin/luci ] || [ -x /usr/libexec/rpcd/luci ] || [ -d /www/luc
     else
         skip "LuCI Russian translation" "Russian LuCI catalogue is not installed"
     fi
+    check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
 else
     skip "LuCI" "the image has no LuCI"
 fi
