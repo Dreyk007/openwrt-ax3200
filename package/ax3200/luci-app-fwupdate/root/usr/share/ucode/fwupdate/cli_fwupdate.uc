@@ -8,13 +8,15 @@
 
 import { access } from 'fs';
 import { check } from 'fwupdate.release';
-import { download } from 'fwupdate.image';
+import { download, download_start, download_cancel } from 'fwupdate.image';
 import { run, read_json, q, DIR, ETC } from 'fwupdate.common';
 import { installed } from 'fwupdate.build';
 import { rollback_download, rollback_start, rollback_cancel, rollback_install } from 'fwupdate.rollback';
 
 // methods that the rpc command answers besides the plugin's own
 const rpc_methods = {};
+rpc_methods.download_start = () => download_start();
+rpc_methods.download_cancel = () => download_cancel();
 rpc_methods.rollback_start = (args) => rollback_start(args.tag || '');
 rpc_methods.rollback_cancel = () => rollback_cancel();
 rpc_methods.rollback_install = (args) => rollback_install(args);

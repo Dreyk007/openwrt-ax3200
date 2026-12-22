@@ -2364,6 +2364,55 @@ t_fwu_reuse() { # a second download of the same release reuses the verified imag
         { echo "logread has no 'reusing the verified image' line"; return 1; }
 }
 
+fwu_call() { # <method>: a method of the updater code without arguments, as the page calls it
+    r "ubus call luci.fwupdate call '{\"method\":\"$1\",\"args\":{}}'"
+}
+
+t_fwu_start_cancel() { # the page's download: started, cancelled, started again to the end, reused
+    local out i i0
+    # slow enough to be caught in the middle
+    r 'rm -f /tmp/fwupdate/firmware.bin /tmp/fwupdate/download.json; echo "limit-rate = 2M" > /root/.curlrc' || return 1
+    out="$(r 'sh -s' <<'EOS'
+ubus call luci.fwupdate call '{"method":"download_start","args":{}}' | tr -d '\n\t'
+i=0
+while [ ! -s /tmp/fwupdate/firmware.part ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+[ -s /tmp/fwupdate/firmware.part ] && echo ' part=1'
+ubus call luci.fwupdate call '{"method":"download_start","args":{}}' | tr -d '\n\t'
+ubus call luci.fwupdate call '{"method":"download_cancel","args":{}}' | tr -d '\n\t'
+rm -f /root/.curlrc
+EOS
+)" || return 1
+    printf '%s\n' "$out" > "$W/fwu-start-cancel.txt"
+    printf '%s' "$out" | tr -d ' \n' | grep -qF '{"result":"started"}part=1{"result":"busy","rollback":false}{"result":"ok"}' ||
+        { cat "$W/fwu-start-cancel.txt"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'error' and s['error'] == 'cancelled' and s['tag'] == '$FWU_TAG'" || return 1
+    r 'ls /tmp/fwupdate/firmware.* /tmp/fwupdate/download.pid /tmp/fwupdate/download.cancel 2>/dev/null; pgrep -f "[f]wupdate download"; pgrep -f "[f]wupdate.uc download"; true' > "$W/fwu-cancel-left.txt"
+    [ ! -s "$W/fwu-cancel-left.txt" ] || { echo "left after the cancel: $(cat "$W/fwu-cancel-left.txt")"; return 1; }
+    ! r "logread | grep -q 'failed in download'" || { echo "the cancel counted as a crash"; return 1; }
+
+    fwu_call download_start | grep -q started || return 1
+    fwu_download_ready || return 1
+    i0="$(fwu_srv_count '/releases/download/')"
+    fwu_call download_start | grep -q started || return 1
+    fwu_download_ready || return 1
+    i="$(fwu_srv_count '/releases/download/')"
+    [ "$i" -eq "$i0" ] || { echo "image requests: $i0 -> $i, expected none"; return 1; }
+    fwu_call download_cancel | grep -q ok || return 1
+    r 'test -s /tmp/fwupdate/firmware.bin && ! test -e /tmp/fwupdate/download.pid' ||
+        { echo "a cancel after the end removed the image, or the pid file stayed"; return 1; }
+    fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and 'reuse' not in s and 'checking' not in s"
+}
+
+fwu_download_ready() { # up to 60 s
+    local i
+    for i in $(seq 1 60); do
+        r 'grep -Eq "\"state\": *\"ready\"" /tmp/fwupdate/download.json' && return 0
+        sleep 1
+    done
+    echo "download.json: $(r 'cat /tmp/fwupdate/download.json')"
+    return 1
+}
+
 # release.json of $FWU_TAG with a support.url (any string, or none: no support field)
 fwu_release_support() { # <url|none> <out>
     fwu_release "$FWU_TAG" "$2" || return 1
@@ -2725,6 +2774,7 @@ test_update_group() {
     check "fwupdate download: the image is ready and its SHA256 matches release.json" t_fwu_download
     check "the download shows checking, downloading, verifying and ready; the bytes never go back" t_fwu_progress
     check "a second download of the same release reuses the verified image" t_fwu_reuse
+    check "the page's download: started, cancelled without a trace, started again to the end, then reused" t_fwu_start_cancel
     check "the restore error text lists repositories and distinct messages once, whole lines" t_fwu_apk_error
     check "a wrong SHA256 in release.json fails with checksum and leaves no image" t_fwu_checksum
     check "a release.json that changes between check and download fails with changed" t_fwu_changed

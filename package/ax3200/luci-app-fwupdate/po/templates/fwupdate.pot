@@ -121,6 +121,9 @@ msgstr ""
 msgid "Install now"
 msgstr ""
 
+msgid "Install the update…"
+msgstr ""
+
 msgid "Installed again"
 msgstr ""
 
@@ -292,6 +295,9 @@ msgstr ""
 msgid "The earlier version will offer the update to %s again; you can skip it."
 msgstr ""
 
+msgid "The installation starts by itself after the download. Do not close this page until then."
+msgstr ""
+
 msgid "The list of packages could not be saved."
 msgstr ""
 
@@ -304,7 +310,7 @@ msgstr ""
 msgid "The reasons and the \"Try again\" button are on the update page."
 msgstr ""
 
-msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
+msgid "The release information changed after the last check. The page shows it now: look through it and click \"Install the update…\" again."
 msgstr ""
 
 msgid "The rollback could not be started. Try again."
@@ -320,6 +326,12 @@ msgid "The router did not start installing the update. It is still running the s
 msgstr ""
 
 msgid "The router does not accept this firmware file."
+msgstr ""
+
+msgid "The router downloads the update (%s MB), verifies it and installs it at once."
+msgstr ""
+
+msgid "The router downloads this version, verifies it and installs it at once."
 msgstr ""
 
 msgid "The router is installing the firmware. Do not unplug it."
@@ -395,9 +407,6 @@ msgid "Unknown error"
 msgstr ""
 
 msgid "Update"
-msgstr ""
-
-msgid "Update now"
 msgstr ""
 
 msgid "Update to %s"

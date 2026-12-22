@@ -124,6 +124,9 @@ msgstr "Установить позже"
 msgid "Install now"
 msgstr "Установить сейчас"
 
+msgid "Install the update…"
+msgstr "Установить обновление…"
+
 msgid "Installed again"
 msgstr "Снова установлены"
 
@@ -295,6 +298,9 @@ msgstr "Загруженный файл повреждён. Попробуйте
 msgid "The earlier version will offer the update to %s again; you can skip it."
 msgstr "Эта версия снова предложит обновление до %s, его можно пропустить."
 
+msgid "The installation starts by itself after the download. Do not close this page until then."
+msgstr "После загрузки установка начнётся сама. До этого не закрывайте страницу."
+
 msgid "The list of packages could not be saved."
 msgstr "Не удалось сохранить список пакетов."
 
@@ -307,8 +313,8 @@ msgstr "Пакеты изменили файлы настроек: %s. Преж�
 msgid "The reasons and the \"Try again\" button are on the update page."
 msgstr "Причины и кнопка «Повторить» — на странице обновлений."
 
-msgid "The release information changed after the last check. The page shows it now: look through it and click \"Update now\" again."
-msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Обновить сейчас» ещё раз."
+msgid "The release information changed after the last check. The page shows it now: look through it and click \"Install the update…\" again."
+msgstr "После последней проверки сведения о версии изменились. Теперь они на странице: просмотрите их и нажмите «Установить обновление…» ещё раз."
 
 msgid "The rollback could not be started. Try again."
 msgstr "Не удалось начать возврат к более ранней версии. Попробуйте ещё раз."
@@ -324,6 +330,12 @@ msgstr "Роутер не начал установку обновления. Н
 
 msgid "The router does not accept this firmware file."
 msgstr "Роутер не принимает этот файл прошивки."
+
+msgid "The router downloads the update (%s MB), verifies it and installs it at once."
+msgstr "Роутер скачает обновление (%s МБ), проверит его и сразу установит."
+
+msgid "The router downloads this version, verifies it and installs it at once."
+msgstr "Роутер скачает эту версию, проверит её и сразу установит."
 
 msgid "The router is installing the firmware. Do not unplug it."
 msgstr "Роутер устанавливает прошивку. Не отключайте его от питания."
@@ -399,9 +411,6 @@ msgstr "Неизвестная ошибка"
 
 msgid "Update"
 msgstr "Обновление"
-
-msgid "Update now"
-msgstr "Обновить сейчас"
 
 msgid "Update to %s"
 msgstr "Обновление до %s"

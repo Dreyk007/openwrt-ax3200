@@ -21,7 +21,13 @@ const callPackagesCancel = rpc.declare({ object: 'luci.fwupdate', method: 'packa
 const callPackagesDismiss = rpc.declare({ object: 'luci.fwupdate', method: 'packages_dismiss' });
 const callFwRpc = rpc.declare({ object: 'luci.fwupdate', method: 'call', params: [ 'method', 'args' ] });
 
-/* the rollback rpc methods of the updater code, through the core's call {method, args} */
+/* the download and rollback rpc methods of the updater code, through the core's call {method, args} */
+function callDownloadStart() {
+	return callFwRpc('download_start', {});
+}
+function callDownloadCancel() {
+	return callFwRpc('download_cancel', {});
+}
 function callRollbackStart(tag) {
 	return callFwRpc('rollback_start', { tag: tag });
 }
@@ -120,7 +126,7 @@ function downloadError(dl) {
 	case 'manual': return _('This release has to be installed manually.');
 	case 'stalled': return _('The download stopped. Try again.');
 	case 'no_release': return _('Check for updates first.');
-	case 'changed': return _('The release information changed after the last check. The page shows it now: look through it and click "Update now" again.');
+	case 'changed': return _('The release information changed after the last check. The page shows it now: look through it and click "Install the update…" again.');
 	case 'release': return _('The download failed: the release information could not be read.');
 	case 'release_missing': return _('This release cannot be installed from the page: it has no release information.');
 	case 'cancelled': return _('The download was cancelled.');
@@ -441,7 +447,7 @@ function createRestoreModal(onChange) {
 /* LuCI takes a module's factory for a class and hands out an instance with these
  * members; they all work on the closures declared above. */
 return baseclass.extend({
-	callStatus, callModule, callCheck, callDownload, callUpgrade,
+	callStatus, callModule, callCheck, callDownloadStart, callDownloadCancel, callUpgrade,
 	callSkip, callAsuOff, callPackages, callPackagesSave,
 	callPackagesRetry, callPackagesCancel, callPackagesDismiss,
 	callRollbackStart, callRollbackCancel, callRollbackInstall, CHECK_AGE,

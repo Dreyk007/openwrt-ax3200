@@ -7,7 +7,7 @@
 'use strict';
 
 import { readfile, writefile, unlink, rename, stat, mkdir, access } from 'fs';
-import { q, log, run, parse_json, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON, RESTORE as RESTORE_FILE, STALE } from 'fwupdate.common';
+import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON, RESTORE as RESTORE_FILE, STALE } from 'fwupdate.common';
 import { installed, github, tag_key, later, features } from 'fwupdate.build';
 import { fetch, detail } from 'fwupdate.fetch';
 import { is_off } from 'fwupdate.onoff';
@@ -251,9 +251,7 @@ function spawn_rollback(tag) {
 	const root = m ? m[1] : '/usr/share/fwupdate';
 	const modroot = access(root + '/ucode/fwupdate') ? root + '/ucode' : '/usr/share/ucode';
 	const cmd = access(root + '/cmd/fwupdate.uc') ? root + '/cmd/fwupdate.uc' : '/usr/share/fwupdate/cmd/fwupdate.uc';
-	const script = 'echo $$ > ' + q(PIDFILE) + '; exec ucode -L ' + q(modroot) + ' ' + q(cmd) +
-		' rollback ' + q(tag);
-	system('(setsid sh -c ' + q(script) + ' </dev/null >/dev/null 2>&1 &)');
+	start_job(PIDFILE, 'ucode -L ' + q(modroot) + ' ' + q(cmd) + ' rollback ' + q(tag));
 }
 
 function restore_active() {
@@ -282,17 +280,8 @@ export function rollback_start(tag) {
 
 // rpc rollback_cancel: stop a running background download, remove its part and image
 export function rollback_cancel() {
-	let m = match(readfile(PIDFILE) || '', /^([0-9]+)/);
-	for (let i = 0; !m && i < 20; i++) {
-		sleep(50);
-		m = match(readfile(PIDFILE) || '', /^([0-9]+)/);
-	}
-	if (!m)
+	if (!stop_job(PIDFILE))
 		writefile(CANCEL, sprintf('%d', time()));
-	if (m) {
-		system('kill -TERM -' + m[1] + ' 2>/dev/null; sleep 1; kill -KILL -' + m[1] + ' 2>/dev/null');
-		unlink(PIDFILE);
-	}
 	const dl = read_json(DOWNLOAD);
 	if (dl && dl.rollback) {
 		unlink(PART);

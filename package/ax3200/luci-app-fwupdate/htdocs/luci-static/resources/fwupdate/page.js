@@ -126,7 +126,7 @@ return baseclass.extend({
 			return;
 		this.rbModalKey = 'open';
 		if (dl.state == 'ready')
-			this.showRollbackConfirm(d, dl.tag);
+			this.showRollbackConfirm(d, dl.tag, true);
 		else
 			this.showDownload({ rollbackTag: dl.tag });
 	},
@@ -333,7 +333,7 @@ return baseclass.extend({
 						'class': 'btn cbi-button',
 						'style': 'flex:none',
 						'title': _('Roll back to %s').format(r.tag),
-						'click': ui.createHandlerFn(this, 'startRollback', r.tag)
+						'click': L.bind(function() { this.showRollbackConfirm(this.data, r.tag); }, this)
 					}, _('Roll back'))
 				]);
 			}, this))),
@@ -341,21 +341,16 @@ return baseclass.extend({
 		]);
 	},
 
-	startRollback: function(tag) {
+	/* everything is asked before the download: once it has finished, the install starts by itself */
+	startRollback: function(tag, packages) {
 		return common.callRollbackStart(tag).then(L.bind(function(res) {
-			if (res && res.error == 'not_allowed') {
-				ui.hideModal();
+			if (res && res.error == 'not_allowed')
 				return this.showError(common.downloadError({ error: 'not_allowed' }));
-			}
-			if (res && res.result == 'busy') {
-				ui.hideModal();
+			if (res && res.result == 'busy')
 				return this.showBusy();
-			}
-			if (!res || res.result != 'started' || res.error) {
-				ui.hideModal();
+			if (!res || res.result != 'started' || res.error)
 				return this.showError(_('The rollback could not be started. Try again.'));
-			}
-			this.showDownload({ rollbackTag: tag });
+			this.showDownload({ rollbackTag: tag, install: L.bind(this.doRollbackInstall, this, tag, packages) });
 		}, this));
 	},
 
@@ -471,8 +466,8 @@ return baseclass.extend({
 			 * instructions there instead */
 			...((st.method == 'manual') ? instructions : [ E('button', {
 				'class': 'btn cbi-button cbi-button-action important',
-				'click': ui.createHandlerFn(this, 'handleUpdate')
-			}, _('Update now')) ]),
+				'click': L.bind(this.handleUpdate, this)
+			}, _('Install the update…')) ]),
 			st.update ? E('button', {
 				'class': 'btn cbi-button',
 				'click': ui.createHandlerFn(this, 'handleSkip', skipped ? '' : latest.tag)
@@ -511,11 +506,7 @@ return baseclass.extend({
 	},
 
 	handleUpdate: function() {
-		return common.callDownload().then(L.bind(function(res) {
-			if (res && res.error)
-				return this.showError(common.downloadError(res));
-			return this.showDownload();
-		}, this));
+		this.showConfirm(this.data);
 	},
 
 	showError: function(text) {
@@ -556,36 +547,39 @@ return baseclass.extend({
 		return this.dlPct.pct;
 	},
 
+	/*
+	 * The progress of a download with a Cancel button.
+	 * tag or rollbackTag: the release of the update or of the rollback.
+	 * install: installs the image, called once it is ready, as the user has agreed to it before
+	 * the download. Without it (a rollback download found by an opened page) the dialog asks.
+	 * keep: the user keeps the settings; an image that cannot asks again.
+	 */
 	showDownload: function(opts) {
-		opts = opts || {};
 		const rollbackTag = opts.rollbackTag || null;
 		if (rollbackTag)
 			this.rbModalKey = 'open';
 		let stopped = false;
 		const progress = E('p', { 'class': 'spinning' }, _('Checking the release…'));
 		const bar = E('div', { 'class': 'cbi-progressbar', 'style': 'display:none' }, E('div', {}));
-		const content = [ progress, bar ];
-		let cancel = null;
-		if (rollbackTag) {
-			cancel = E('button', {
-				'class': 'btn cbi-button',
-				'click': L.bind(function() {
-					cancel.disabled = true;
-					return common.callRollbackCancel().then(L.bind(function(res) {
-						if (res && res.result == 'ok') {
-							stopped = true;
-							ui.hideModal();
-							return this.pollStatus();
-						}
-						cancel.disabled = false;
-					}, this), function() {
-						cancel.disabled = false;
-					});
-				}, this)
-			}, _('Cancel'));
-			content.push(E('div', { 'class': 'right' }, cancel));
-		}
-		ui.showModal(rollbackTag ? _('Downloading version %s').format(rollbackTag) : _('Downloading the update'), content);
+		const cancel = E('button', {
+			'class': 'btn cbi-button',
+			'click': L.bind(function() {
+				const done = L.bind(function() {
+					ui.hideModal();
+					return this.pollStatus();
+				}, this);
+				/* whatever the router answers, the image is not installed any more */
+				stopped = true;
+				cancel.disabled = true;
+				return (rollbackTag ? common.callRollbackCancel() : common.callDownloadCancel()).then(done, done);
+			}, this)
+		}, _('Cancel'));
+		ui.showModal(rollbackTag ? _('Downloading version %s').format(rollbackTag) : _('Downloading the update'), [
+			progress,
+			bar,
+			opts.install ? E('p', _('The installation starts by itself after the download. Do not close this page until then.')) : '',
+			E('div', { 'class': 'right' }, cancel)
+		]);
 
 		/* the nodes are updated in place: a bar rebuilt each tick would not move smoothly */
 		const show = L.bind(function(text, pct) {
@@ -599,6 +593,28 @@ return baseclass.extend({
 			bar.firstElementChild.style.width = pct + '%';
 		}, this);
 
+		/* the download has ended: with an image to install, or with an error */
+		const finish = L.bind(function(data, dl) {
+			stopped = true;
+			if (dl && dl.error == 'cancelled') {
+				ui.hideModal();
+				return;
+			}
+			if (!dl || dl.state != 'ready' || !!dl.rollback != !!rollbackTag || dl.tag != (rollbackTag || opts.tag)) {
+				/* no download.json: the release changed and the new check removed it */
+				this.showError(common.downloadError((dl && dl.state != 'ready') ? dl : { error: rollbackTag ? 'cancelled' : 'changed' }));
+				return;
+			}
+			if (rollbackTag && (!opts.install || dl.allow_backup === false))
+				this.showRollbackConfirm(data, rollbackTag, true);
+			else if (!rollbackTag && opts.keep && dl.allow_backup === false)
+				this.showConfirm(data, true);
+			else
+				return Promise.resolve(opts.install()).catch(L.bind(function() {
+					this.showError(rollbackTag ? _('The rollback could not be started. Try again.') : _('The update could not be started. Try again.'));
+				}, this));
+		}, this);
+
 		const tick = L.bind(function() {
 			if (stopped)
 				return;
@@ -606,41 +622,20 @@ return baseclass.extend({
 				if (stopped)
 					return;
 				const dl = data.download;
+				let next = 1000;
 				this.data = data;
-				if (dl && dl.checking) {
+				if (dl && dl.checking)
 					show(_('Checking the release…'), null);
-					window.setTimeout(tick, 1000);
-				}
-				else if (dl && this.verifying(dl)) {
+				else if (dl && this.verifying(dl))
 					show(_('Verifying the image…'), this.downloadPercent(dl));
-					window.setTimeout(tick, 1000);
-				}
-				else if (dl && dl.state == 'downloading') {
+				else if (dl && dl.state == 'downloading')
 					show(_('Downloading: %s of %s MB').format(common.mb(dl.done || 0), common.mb(dl.size)), this.downloadPercent(dl));
-					window.setTimeout(tick, 1000);
-				}
-				else if (dl && dl.state == 'ready') {
-					if (rollbackTag) {
-						if (dl.rollback && dl.tag == rollbackTag)
-							this.showRollbackConfirm(data, rollbackTag);
-						else
-							this.showError(common.downloadError(dl || { error: 'changed' }));
-					}
-					else {
-						this.showConfirm(data);
-					}
-				}
-				else if (rollbackTag && dl && dl.error == 'cancelled') {
-					stopped = true;
-					ui.hideModal();
-				}
-				else {
-					/* no download.json: the release changed and the new check removed it */
-					this.showError(common.downloadError(dl || { error: rollbackTag ? 'cancelled' : 'changed' }));
-					if (rollbackTag)
-						stopped = true;
-				}
+				else
+					next = 0;
 				this.refresh();
+				if (!next)
+					return finish(data, dl);
+				window.setTimeout(tick, next);
 			}, this)).catch(function() {
 				/* a status request that failed while the router is busy: ask again */
 				if (!stopped)
@@ -651,11 +646,13 @@ return baseclass.extend({
 		window.setTimeout(tick, 1000);
 	},
 
-	showRollbackConfirm: function(d, tag) {
-		this.rbModalKey = 'open';
-		const st = d.status, dl = d.download;
+	/* ready: the image is on the router already, else it is downloaded after the user agrees */
+	showRollbackConfirm: function(d, tag, ready) {
+		const st = d.status;
 		const latest = (st && st.latest && st.latest.tag) || '';
-		if (dl.allow_backup === false) {
+		if (ready)
+			this.rbModalKey = 'open';
+		if (ready && d.download.allow_backup === false) {
 			ui.showModal(_('Roll back to %s').format(tag), [
 				E('p', { 'class': 'alert-message warning' }, _('This firmware cannot keep the current settings.')),
 				E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
@@ -664,7 +661,8 @@ return baseclass.extend({
 		}
 		const count = this.packages ? this.packages.count(this) : 0;
 		const keepPackages = !!(this.packages && count > 0);
-		const facts = [ _('The settings are kept.') ]
+		const facts = (ready ? [] : [ _('The router downloads this version, verifies it and installs it at once.') ])
+			.concat([ _('The settings are kept.') ])
 			.concat(this.packages ? this.packages.rollbackExtras(this, keepPackages) : []);
 		/* the target may be the latest release itself */
 		if (latest && latest != tag)
@@ -676,7 +674,7 @@ return baseclass.extend({
 			E('p', {}, E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, 'handleBackup') }, _('Download a backup of the settings'))),
 			E('p', { 'class': 'alert-message warning' }, _('Do not unplug the router while it installs the firmware.')),
 			common.dialogButtons([
-				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, function() {
+				E('button', { 'class': 'btn', 'click': !ready ? ui.hideModal : ui.createHandlerFn(this, function() {
 					return common.callRollbackCancel().then(L.bind(function() {
 						ui.hideModal();
 						return this.pollStatus();
@@ -687,9 +685,7 @@ return baseclass.extend({
 				}) }, _('Cancel')),
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action important',
-					'click': ui.createHandlerFn(this, function() {
-						return this.doRollbackInstall(tag, keepPackages);
-					})
+					'click': ui.createHandlerFn(this, ready ? 'doRollbackInstall' : 'startRollback', tag, keepPackages)
 				}, _('Roll back'))
 			])
 		]);
@@ -713,20 +709,25 @@ return baseclass.extend({
 		}, this));
 	},
 
-	/* the choice of "Keep settings" next to the button, unless the release or the image rule it out */
-	showConfirm: function(d) {
-		const st = d.status, dl = d.download;
-		const keep = this.keep && st.method != 'reset' && dl.allow_backup !== false;
+	/*
+	 * Asks before the download; the install then starts by itself. The settings are kept as chosen
+	 * next to the button, unless the release rules it out. ready: the image is on the router and
+	 * cannot keep them, which only its check tells: ask again.
+	 */
+	showConfirm: function(d, ready) {
+		const st = d.status, latest = st.latest;
+		const keep = this.keep && st.method != 'reset' && !ready;
 		let why = '';
 
 		if (st.method == 'reset')
 			why = st.releases.filter(function(r) { return r.upgrade == 'reset'; }).map(common.noteText).join(' ');
-		else if (this.keep && dl.allow_backup === false)
+		else if (ready)
 			why = _('This firmware cannot keep the current settings.');
 
-		const packages = keep && this.keepPackages && this.packages && this.packages.count(this) > 0;
+		const packages = !!(keep && this.keepPackages && this.packages && this.packages.count(this) > 0);
 
-		ui.showModal(_('Update to %s').format(st.latest.tag), [
+		ui.showModal(_('Update to %s').format(latest.tag), [
+			ready ? '' : E('p', _('The router downloads the update (%s MB), verifies it and installs it at once.').format(common.mb(latest.sysupgrade.size))),
 			keep ? E('p', _('The settings are kept.')) : E('div', {}, [
 				why ? E('p', why) : '',
 				E('p', { 'class': 'alert-message warning' },
@@ -739,12 +740,24 @@ return baseclass.extend({
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action important',
-					'click': ui.createHandlerFn(this, function() {
-						return this.doUpgrade(keep, packages);
-					})
+					'click': ready ? ui.createHandlerFn(this, 'doUpgrade', keep, packages)
+						: ui.createHandlerFn(this, 'startUpdate', latest.tag, keep, packages)
 				}, _('Install'))
 			])
 		]);
+	},
+
+	startUpdate: function(tag, keep, packages) {
+		return common.callDownloadStart().then(L.bind(function(res) {
+			if (res && (res.error == 'no_release' || res.error == 'manual'))
+				return this.showError(common.downloadError(res));
+			if (res && res.result == 'busy' && res.rollback)
+				return this.showBusy();
+			if (!res || !res.result)
+				return this.showError(_('The update could not be started. Try again.'));
+			/* busy: this download runs already, e.g. of a page that was closed */
+			this.showDownload({ tag: tag, keep: keep, install: L.bind(this.doUpgrade, this, keep, packages) });
+		}, this));
 	},
 
 	/* the same as Backup / Flash Firmware -> Generate archive, with the current list of packages */

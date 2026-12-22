@@ -3,19 +3,24 @@
 // LuCI's Backup / Flash Firmware page. Reads /tmp/fwupdate/status.json; writes download.json
 // and firmware.bin, and removes both on a failure. An image already downloaded and verified
 // for the release that release.json still names is reused without another download.
+// The page starts the download with download_start() and can stop it with download_cancel().
 
 'use strict';
 
-import { unlink, rename, stat, mkdir, access } from 'fs';
-import { q, log, run, parse_json, read_json, write_json, DIR, STATUS, DOWNLOAD, IMAGE, PART } from 'fwupdate.common';
+import { writefile, unlink, rename, stat, mkdir, access } from 'fs';
+import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, DIR, STATUS, DOWNLOAD, IMAGE, PART, STALE } from 'fwupdate.common';
 import { check } from 'fwupdate.release';
 import { fetch, detail } from 'fwupdate.fetch';
+import { is_off } from 'fwupdate.onoff';
 
 // free space needed in /tmp besides the image: sysupgrade also keeps the settings backup there
 const SPARE_KB = 16384;
 // The rpcd plugin (fwupdate.uc) takes a download for a stopped one once its dl.started is STALE
 // (900 s) old. Leave 60 s for sha256sum, validate_firmware_image and sysupgrade -T.
 const DOWNLOAD_TIME = 840;
+// the pid of a download the page started, and the mark of a cancel that came before the pid
+const PIDFILE = DIR + '/download.pid';
+const CANCEL = DIR + '/download.cancel';
 
 function free_kb(dir) {
 	const r = run('df -k ' + q(dir));
@@ -32,7 +37,9 @@ export function download() {
 		if (d)
 			dl.detail = d;
 		unlink(PART);
+		unlink(CANCEL);
 		write_json(DOWNLOAD, dl);
+		unlink(PIDFILE);
 		log('download failed: ' + error + (d ? ' (' + d + ')' : ''));
 		return (error == 'network') ? 2 : 1;
 	};
@@ -51,6 +58,8 @@ export function download() {
 	write_json(DOWNLOAD, dl);
 	dl.state = 'error';
 	delete dl.checking;
+	if (access(CANCEL))
+		return fail('cancelled');
 
 	// Install what the page showed: when another release is the latest now, or the same release
 	// with another upgrade method, the new status shows it and the download waits for another
@@ -86,15 +95,19 @@ export function download() {
 	dl.size = img.size;
 
 	// the image downloaded for this release is still the one release.json names
-	if (old && old.state == 'ready' && access(IMAGE) && old.tag == cur.latest.tag &&
+	if (old && (old.state == 'ready' || old.reuse) && !old.rollback && access(IMAGE) && old.tag == cur.latest.tag &&
 	    old.sha256 == img.sha256) {
 		old.state = 'ready';
 		delete old.checking;
+		delete old.reuse;
 		write_json(DOWNLOAD, old);
+		unlink(PIDFILE);
 		log('reusing the verified image of ' + old.tag);
 		return 0;
 	}
 	unlink(IMAGE);
+	if (access(CANCEL))
+		return fail('cancelled');
 
 	if (free_kb(DIR) < img.size / 1024 + SPARE_KB)
 		return fail('space');
@@ -111,6 +124,8 @@ export function download() {
 	if (err)
 		return fail((err in { network: 1, stalled: 1, tls: 1, response: 1, space: 1 }) ? err : 'http',
 			(err == 'stalled') ? detail() : err + ': ' + detail());
+	if (access(CANCEL))
+		return fail('cancelled');
 
 	const s = stat(PART);
 	if (!s || s.size != img.size)
@@ -141,6 +156,43 @@ export function download() {
 
 	dl.state = 'ready';
 	write_json(DOWNLOAD, dl);
+	unlink(PIDFILE);
 	log('downloaded and verified ' + dl.tag);
 	return 0;
+};
+
+// rpc download_start: the download above in the background, through the launcher
+export function download_start() {
+	if (is_off())
+		return { error: 'off' };
+	const st = read_json(STATUS), old = read_json(DOWNLOAD);
+	if (!st || !st.latest)
+		return { error: 'no_release' };
+	if (st.method == 'manual')
+		return { error: 'manual' };
+	if (old && old.state == 'downloading' && time() - (old.started || 0) < STALE)
+		return { result: 'busy', rollback: !!old.rollback };
+
+	mkdir(DIR);
+	unlink(PIDFILE);
+	unlink(CANCEL);
+	// the page asks for the state before the download has written its own: never the last one's
+	const dl = { state: 'downloading', checking: true, tag: st.latest.tag, size: st.latest.sysupgrade.size, started: time() };
+	write_json(DOWNLOAD, (old && old.state == 'ready' && !old.rollback) ? { ...old, ...dl, reuse: true } : dl);
+	start_job(PIDFILE, '/usr/libexec/fwupdate download');
+	return { result: 'started' };
+};
+
+// rpc download_cancel: stop a running download and remove what it has; a finished one stays
+export function download_cancel() {
+	const dl = read_json(DOWNLOAD);
+	if (!dl || dl.rollback || dl.state != 'downloading')
+		return { result: 'ok' };
+	if (!stop_job(PIDFILE))
+		writefile(CANCEL, sprintf('%d', time()));
+	unlink(PART);
+	unlink(IMAGE);
+	write_json(DOWNLOAD, { state: 'error', error: 'cancelled', tag: dl.tag || '', started: dl.started || time() });
+	log('download cancelled');
+	return { result: 'ok' };
 };

@@ -1,9 +1,10 @@
-// Helpers shared by the updater's modules: quoting and running commands, JSON files, the log,
+// Helpers shared by the updater's modules: quoting and running commands, background jobs, JSON
+// files, the log,
 // and the paths under /tmp/fwupdate and /etc/fwupdate. Reads no file of its own, writes none.
 
 'use strict';
 
-import { readfile, writefile, rename, popen, access } from 'fs';
+import { readfile, writefile, rename, unlink, popen, access } from 'fs';
 
 // The run's short-lived files: the check's answer, the download's state and image
 export const DIR = '/tmp/fwupdate';
@@ -68,6 +69,28 @@ export function read_json(file) {
 export function own_pid() {
 	const m = match(readfile('/proc/self/stat') || '', /^([0-9]+)/);
 	return m ? m[1] : '0';
+};
+
+// Runs a command line in the background in a session of its own, its pid in pidfile, so that
+// stop_job() ends it with everything it started
+export function start_job(pidfile, line) {
+	system('(setsid sh -c ' + q('echo $$ > ' + q(pidfile) + '; exec ' + line) + ' </dev/null >/dev/null 2>&1 &)');
+};
+
+// Ends the job of pidfile; false when it has not written its pid (yet). The leader goes first:
+// the launcher would take the end of the command it runs for a crash of the updater package.
+export function stop_job(pidfile) {
+	let m = match(readfile(pidfile) || '', /^([0-9]+)/);
+	for (let i = 0; !m && i < 20; i++) {
+		sleep(50);
+		m = match(readfile(pidfile) || '', /^([0-9]+)/);
+	}
+	if (!m)
+		return false;
+	system(sprintf('kill -TERM %s 2>/dev/null; kill -TERM -%s 2>/dev/null; sleep 1; kill -KILL -%s 2>/dev/null',
+		m[1], m[1], m[1]));
+	unlink(pidfile);
+	return true;
 };
 
 export function write_json(file, data) {

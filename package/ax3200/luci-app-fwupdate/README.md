@@ -284,6 +284,22 @@ turning the module off answers `busy`); the page shows the verifying step at 100
 `status()` reports `done` 0 for `downloading` once `firmware.part` is renamed, so the page reads
 `verifying` and never shows less than before).
 
+The page asks everything before the download: *Install the update…* opens the dialog with the size
+of the image, what is kept and the backup of the settings, *Install* there downloads, verifies and
+then installs without another question. Only an image that turns out to be unable to keep the
+settings (`allow_backup` false) asks again. The install is started by the page: when it is closed
+during the download, the image stays on the router and nothing is installed. The download runs
+through two methods of the updater code (the core's `call`):
+
+- `download_start` — refuses `off`, `no_release` and `manual`; `busy` (with `rollback`: whether it
+  is one) while a download runs. Otherwise it writes `download.json` (`downloading`, `checking`;
+  a verified image of the last download is marked `reuse`) and starts `fwupdate download` through
+  the launcher in a session of its own, its pid in `/tmp/fwupdate/download.pid`.
+- `download_cancel` — ends that session (the launcher first, so that it does not take the end of
+  the package's command for a crash), or leaves the marker `/tmp/fwupdate/download.cancel` for a
+  download without a pid; removes the part and the image and writes `error: cancelled`. A finished
+  download stays for the next time.
+
 ## Rollback to an earlier release
 
 The page's *Installed firmware* section shows *Roll back to an earlier version…* when
@@ -337,12 +353,12 @@ restores the packages from the saved repositories; the saved `restore.json` and
 (for example a `kmod-*` built for the newer image's kernel) cannot be installed on the older
 kernel: the target's restore leaves it in `result.failed` (`state: partial`) and installs the
 rest. The page maps the errors `release_missing`, `cancelled` and `not_allowed`, disables the
-button while a check runs, shows the list with tag, date and release link, a progress modal
-with Cancel while downloading, a confirm dialog (settings kept, the packages, the update that
-the older release offers again, a backup of the settings, the unplug warning) and the install
-wait; the cancel in the confirm dialog removes the verified image. A page loaded again or reloaded while
-`download.json` has `rollback: true` reopens the progress modal while downloading and the
-confirm dialog when the image is ready (an error stays as it is).
+button while a check runs, shows the list with tag, date and release link, a confirm dialog
+(settings kept, the packages, the update that the older release offers again, a backup of the
+settings, the unplug warning), then a progress modal with Cancel, and installs the image as soon
+as it is ready. A page loaded again or reloaded while `download.json` has `rollback: true` was not
+the one that asked: it reopens the progress modal while downloading and the confirm dialog when the
+image is ready (an error stays as it is); the cancel in that dialog removes the verified image.
 
 ## Taking an updater package
 
@@ -573,6 +589,7 @@ Under `/tmp/fwupdate` (recreated per boot):
 | `release.json` | the validated `release.json` of the last successful check, including `updater` |
 | `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail`, `rollback` (`true` for a rollback image; `tag` then names its target) |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
+| `download.pid`, `download.cancel` | pid of a download started by the page and the cancel marker of one without a pid; removed when the download ends |
 | `rollback.pid`, `rollback.release.json`, `rollback.cancel` | pid of the running `fwupdate rollback` command, its fetched target `release.json` and the cancel marker before the pidfile exists; removed when the rollback ends |
 | `updater/` | the active verified updater package: `manifest.json`, `manifest.sig`, `ucode/`, `cmd/`, `htdocs/`, `i18n/` |
 | `updater.new/` | the fresh stage while a package is checked; removed on every exit |
@@ -616,9 +633,9 @@ forbids it) and, with the feature, the packages, then flash; `skip {tag}`; `asu_
 manifest lists, answers `{"tag": <tag>, "source": <file content>}`; otherwise
 `{"error":"builtin"}`. `call {method, args}` (ACL write) — runs `fwupdate rpc <method> <json>`
 through the launcher under its 20 s deadline and answers the printed JSON, or
-`{"error":"call"}`. The updater code of R18 answers `rollback_start {tag}`,
-`rollback_cancel` and `rollback_install {tag, packages}` through `call` (see *Rollback to an
-earlier release*); an image whose updater code predates them answers `{"error":"no_method"}`.
+`{"error":"call"}`. The updater code of R18 answers `download_start`, `download_cancel`,
+`rollback_start {tag}`, `rollback_cancel` and `rollback_install {tag, packages}` through `call`
+(see *Rollback to an earlier release* and the paragraph before it); an image whose updater code predates them answers `{"error":"no_method"}`.
 
 Without the *Keep my packages* feature the `packages*` methods answer `{"error":"disabled"}`
 and `upgrade` ignores `packages: true`. While the module is off every method but `status` and
@@ -635,7 +652,8 @@ The core in the image has interface level 1 (`api` in `build.json`). Level 1 con
   `fwupdate.selfupdate` (`active_tag`, `active_dir`, `status`, `take`, `boot`, `drop`, `crash`);
 - the plugin's methods and answers (`status` with `updater`, `source`, `call`, `off`,
   `disabled`, the packages methods); `call` runs the updater code's own methods
-  (`rollback_start`, `rollback_cancel`, `rollback_install` in R18);
+  (`download_start`, `download_cancel`, `rollback_start`, `rollback_cancel`, `rollback_install`
+  in R18);
 - the files under `/tmp/fwupdate` and `/etc/fwupdate`;
 - `build.json`;
 - the uci options (`fwupdate.settings.*`);
