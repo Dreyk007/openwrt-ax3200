@@ -68,7 +68,7 @@ function packagesContent(pk) {
 	else if (active && pk.phase == 'connecting')
 		text = _('Checking the connection to the package repositories…');
 	else if (pk.state == 'pending' && pk.next)
-		text = _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(common.fmtClock(pk.next));
+		text = _('The router installs your packages itself, once the internet and DNS work after the boot.');
 	else if (pk.state == 'pending')
 		text = _('Your packages are installed in a moment.');
 	else
@@ -76,8 +76,7 @@ function packagesContent(pk) {
 
 	return [
 		E('p', {}, E('strong', _('Your packages'))),
-		E('p', (pk.restarting || pk.state == 'running' || pk.phase == 'connecting' || (pk.state == 'pending' && !pk.next)) ? { 'class': 'spinning' } : {},
-			pk.restarting ? E('strong', text) : text),
+		E('p', { 'class': 'spinning' }, pk.restarting ? E('strong', text) : text),
 		active ? E('p', {}, E('strong', _('After installing your packages the router restarts once.'))) : ''
 	];
 }

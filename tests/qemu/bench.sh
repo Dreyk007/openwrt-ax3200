@@ -3091,6 +3091,42 @@ assert d == {"result": "ok"}, d' || return 1
     r 'test -f /tmp/fwupdate/status.json' || { echo "no /tmp/fwupdate/status.json after turning on"; return 1; }
 }
 
+t_onoff_give_up() { # the restore the check above left cancelled: its packages in status, then given up
+    r 'ubus call luci.fwupdate status' | python3 -c 'import json, sys
+p = json.load(sys.stdin).get("packages") or {}
+assert p.get("state") == "cancelled" and "tree" in (p.get("saved") or []), json.dumps(p)[:400]
+assert p.get("saved_hand") == [] and type(p.get("saved_removed")) == list, json.dumps(p)[:400]' || return 1
+    r 'ubus call luci.fwupdate packages_dismiss' | grep -q '"ok"' || return 1
+    r 'ls -d /etc/fwupdate/packages.json /etc/fwupdate/restore.json /etc/fwupdate/keys /etc/fwupdate/repos 2>/dev/null; true' > "$W/onoff-give-up.txt"
+    [ ! -s "$W/onoff-give-up.txt" ] || { echo "left: $(cat "$W/onoff-give-up.txt")"; return 1; }
+}
+
+t_onoff_early() { # no connection, then it is back: the restore starts before its next attempt is due
+    local st next tried rc=0
+    fwu_onoff_restore_wait || return 1
+    r ': > /etc/apk/repositories.d/distfeeds.list'
+    fwu_stop
+    r '/usr/libexec/fwupdate-packages retry' || rc=1
+    st=""
+    for _ in $(seq 60); do
+        st="$(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+        printf '%s' "$st" | grep -q '"state": *"waiting"' && printf '%s' "$st" | grep -q '"next": *[0-9]' && break
+        sleep 1
+    done
+    next="$(printf '%s' "$st" | sed -n 's/.*"next": *\([0-9]*\).*/\1/p')"
+    fwu_serve || return 1
+    for _ in $(seq 60); do
+        st="$(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+        printf '%s' "$st" | grep -Eq '"state": *"(done|failed|partial)"' && break
+        sleep 1
+    done
+    # the packages are installed: keep the group's guest from its restart
+    r 'for p in $(pgrep -f "[s]leep 10; reboot"); do kill "$p"; done; /usr/libexec/fwupdate-packages dismiss' || rc=1
+    tried="$(printf '%s' "$st" | sed -n 's/.*"tried": *\([0-9]*\).*/\1/p')"
+    printf '%s' "$st" | grep -q '"state": *"done"' && [ -n "$next" ] && [ "$tried" -lt "$((next - 10))" ] && [ "$rc" = 0 ] ||
+        { echo "next attempt due at ${next:-?}, tried at ${tried:-?}: $st"; return 1; }
+}
+
 t_onoff_busy() { # turning off is refused while a download runs
     local out
     r 'sh -s' <<EOS || return 1
@@ -3281,6 +3317,8 @@ test_onoff_group() {
         return
     fi
     check "a waiting restore lists its saved packages in status, and turning off cancels it" t_onoff_wait_restore
+    check "a restore that was put off lists its packages in status, and giving it up deletes the list" t_onoff_give_up
+    check "a restore without a connection starts as soon as the connection is back" t_onoff_early
     check "turning off is refused while a download runs" t_onoff_busy
     check "turning off: disabled 1, enabled 0, notify 0, no fwupdate instance, no /tmp/fwupdate" t_onoff_off
     check "with the module off, every luci.fwupdate method but status and module answers off, and status answers off with the build and the support link" t_onoff_methods
@@ -4672,6 +4710,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     else
         skip "packet steering devices" "armsr exposes no eth0/eth1 RX queue to configure"
     fi
+    check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
 else
     skip "AX3200 defaults" "--official image has no AX3200 defaults"
     skip "router Wi-Fi modules" "--official image has no AX3200 radio packages"
@@ -4690,7 +4729,6 @@ if r '[ -x /www/cgi-bin/luci ] || [ -x /usr/libexec/rpcd/luci ] || [ -d /www/luc
     else
         skip "LuCI Russian translation" "Russian LuCI catalogue is not installed"
     fi
-    check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
 else
     skip "LuCI" "the image has no LuCI"
 fi

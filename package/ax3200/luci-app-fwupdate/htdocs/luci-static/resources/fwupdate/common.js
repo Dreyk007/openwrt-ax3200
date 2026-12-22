@@ -7,10 +7,9 @@
 /* What the update page and the Overview notice share: the rpc calls, the constants, the date
  * and size formatters, the error texts and the restore state of the user's packages. */
 
-const callStatus = rpc.declare({ object: 'luci.fwupdate', method: 'status' });
+const rpcStatus = rpc.declare({ object: 'luci.fwupdate', method: 'status' });
 const callModule = rpc.declare({ object: 'luci.fwupdate', method: 'module', params: [ 'on' ] });
 const callCheck = rpc.declare({ object: 'luci.fwupdate', method: 'check', params: [ 'max_age' ] });
-const callDownload = rpc.declare({ object: 'luci.fwupdate', method: 'download' });
 const callUpgrade = rpc.declare({ object: 'luci.fwupdate', method: 'upgrade', params: [ 'keep', 'packages' ] });
 const callSkip = rpc.declare({ object: 'luci.fwupdate', method: 'skip', params: [ 'tag' ] });
 const callAsuOff = rpc.declare({ object: 'luci.fwupdate', method: 'asu_off' });
@@ -20,6 +19,21 @@ const callPackagesRetry = rpc.declare({ object: 'luci.fwupdate', method: 'packag
 const callPackagesCancel = rpc.declare({ object: 'luci.fwupdate', method: 'packages_cancel' });
 const callPackagesDismiss = rpc.declare({ object: 'luci.fwupdate', method: 'packages_dismiss' });
 const callFwRpc = rpc.declare({ object: 'luci.fwupdate', method: 'call', params: [ 'method', 'args' ] });
+
+/* the router's uptime in the last status and when that came */
+let uptime = null, uptimeAt = 0;
+
+/* The status without the uptime: the pages compare two of them to see a change. */
+function callStatus() {
+	return rpcStatus().then(function(d) {
+		if (d && d.uptime != null) {
+			uptime = d.uptime;
+			uptimeAt = Date.now();
+			delete d.uptime;
+		}
+		return d;
+	});
+}
 
 /* the download and rollback rpc methods of the updater code, through the core's call {method, args} */
 function callDownloadStart() {
@@ -348,9 +362,23 @@ function waitingBox(pk, onChange) {
 
 /* ---- the restore of the user's packages after an update ---- */
 
+/* after a boot the first attempt starts once the internet works, at this uptime at the latest
+ * (packages.uc) */
+const BOOT_WAIT = 90;
+
+/* The seconds until the next attempt, on the router's uptime: its clock is wrong after a boot
+ * until NTP has set it. An older image only names the time on that clock. */
+function secondsLeft(pk) {
+	const left = (pk.next_up != null && uptime != null)
+		? pk.next_up - uptime - (Date.now() - uptimeAt) / 1000
+		: pk.next - Date.now() / 1000;
+	return Math.max(0, Math.min(BOOT_WAIT, Math.ceil(left)));
+}
+
 /*
  * The step of the restore that blocks the page with a modal, or null when nothing is going on.
  * Waiting for the connection is not blocked: the WAN may need fixing on the page meanwhile.
+ * wait: the router waits for the internet after the boot, for a limited time.
  * cancel: the restore can still be cancelled (only while pending).
  * restarting: the packages are installed and the router restarts now.
  */
@@ -359,33 +387,49 @@ function restoreStep(d) {
 	if (!d || d.off || !pk)
 		return null;
 	if (rebootPending(d))
-		return { key: 'restart', text: _('Your packages are installed. The router restarts now.'), spin: true, cancel: false, restarting: true };
+		return { key: 'restart', text: _('Your packages are installed. The router restarts now.'), cancel: false, restarting: true };
 	if (pk.state == 'pending') {
 		if (pk.phase == 'connecting')
-			return { key: 'connecting', text: _('Checking the connection to the package repositories…'), spin: true, cancel: true };
+			return { key: 'connecting', text: _('Checking the connection to the package repositories…'), cancel: true };
 		if (pk.next)
-			return { key: 'next:' + pk.next, text: _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(fmtClock(pk.next)), spin: false, cancel: true };
-		return { key: 'soon', text: _('Your packages are installed in a moment.'), spin: true, cancel: true };
+			return { key: 'next:' + pk.next, wait: pk, cancel: true };
+		return { key: 'soon', text: _('Your packages are installed in a moment.'), cancel: true };
 	}
 	if (pk.state == 'running')
-		return { key: 'running', text: _('Installing your packages…'), spin: true, cancel: false };
+		return { key: 'running', text: _('Installing your packages…'), cancel: false };
 	return null;
 }
 
 /*
  * The modal that blocks the update page and the Overview while the packages come back: updated
  * with the status on every poll, its nodes rebuilt only when the step changes, closed when no
- * step is left. Cancel calls the rpc and then onChange. At the restart it waits for the router
- * to go and come back and opens the update page on it.
+ * step is left. It says first that the user has nothing to do, then what the router does now;
+ * the wait for the internet after the boot counts down with a bar. Cancel calls the rpc and then
+ * onChange. At the restart it waits for the router to go and come back and opens the update page
+ * on it.
  */
 function createRestoreModal(onChange) {
-	let open = false, key = null, text = null, note = null, cancel = null;
-	let restarting = false;
+	let open = false, key = null, lead = null, text = null, bar = null, note = null, cancel = null;
+	let restarting = false, timer = null;
+
+	function stopCountdown() {
+		window.clearInterval(timer);
+		timer = null;
+	}
+
+	function countdown(pk) {
+		const left = secondsLeft(pk);
+		dom.content(text, left
+			? _('Waiting for the internet and DNS to work after the boot, up to %d s more.').format(left)
+			: _('Your packages are installed in a moment.'));
+		bar.firstElementChild.style.width = Math.round(100 - left * 100 / BOOT_WAIT) + '%';
+	}
 
 	function close() {
+		stopCountdown();
 		if (open) {
 			ui.hideModal();
-			open = false; key = null; text = null; note = null; cancel = null;
+			open = false; key = null; lead = null; text = null; bar = null; note = null; cancel = null;
 		}
 	}
 
@@ -400,7 +444,9 @@ function createRestoreModal(onChange) {
 		if (open && step.key == key)
 			return;
 		if (!open) {
-			text = E('p', { 'class': step.spin ? 'spinning' : '' }, E('strong', step.text));
+			lead = E('p', {}, E('strong', _('The router installs your packages itself, there is nothing for you to do.')));
+			text = E('p', { 'class': 'spinning' });
+			bar = E('div', { 'class': 'cbi-progressbar' }, E('div', { 'style': 'width:0' }));
 			note = E('p', {}, _('After installing your packages the router restarts once.'));
 			cancel = E('button', {
 				'class': 'btn cbi-button',
@@ -415,19 +461,26 @@ function createRestoreModal(onChange) {
 				}
 			}, _('Install later'));
 			ui.showModal(_('Your packages'), [
+				lead,
 				text,
+				bar,
 				note,
 				E('div', { 'class': 'right' }, cancel)
 			]);
 			open = true;
 		}
+		stopCountdown();
+		if (step.wait) {
+			countdown(step.wait);
+			timer = window.setInterval(countdown, 1000, step.wait);
+		}
 		else {
-			dom.content(text, E('strong', step.text));
-			text.className = step.spin ? 'spinning' : '';
+			dom.content(text, step.restarting ? E('strong', step.text) : step.text);
 		}
 		key = step.key;
 		cancel.style.display = step.cancel ? '' : 'none';
-		note.style.display = step.restarting ? 'none' : '';
+		bar.style.display = step.wait ? '' : 'none';
+		lead.style.display = note.style.display = step.restarting ? 'none' : '';
 		if (step.restarting) {
 			restarting = true;
 			waitForRestart([ window.location.host ], null).then(function(origin) {

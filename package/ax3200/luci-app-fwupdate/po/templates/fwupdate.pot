@@ -34,6 +34,9 @@ msgstr ""
 msgid "Attended Sysupgrade is installed. It offers official OpenWrt firmware, which does not include the changes of this build. Update this build on this page."
 msgstr ""
 
+msgid "Back"
+msgstr ""
+
 msgid "Build updates"
 msgstr ""
 
@@ -41,6 +44,9 @@ msgid "Build updates are off. You can update the firmware by hand:"
 msgstr ""
 
 msgid "Cancel"
+msgstr ""
+
+msgid "Cancel the installation"
 msgstr ""
 
 msgid "Check for updates automatically"
@@ -68,6 +74,9 @@ msgid "Could not be removed again"
 msgstr ""
 
 msgid "Details"
+msgstr ""
+
+msgid "Do not install your packages?"
 msgstr ""
 
 msgid "Do not unplug the router while it installs the firmware."
@@ -334,6 +343,15 @@ msgstr ""
 msgid "The router downloads this version, verifies it and installs it at once."
 msgstr ""
 
+msgid "The router forgets the list of your packages. You can then only install them by hand: System -> Software."
+msgstr ""
+
+msgid "The router installs your packages itself, once the internet and DNS work after the boot."
+msgstr ""
+
+msgid "The router installs your packages itself, there is nothing for you to do."
+msgstr ""
+
 msgid "The router is installing the firmware. Do not unplug it."
 msgstr ""
 
@@ -344,9 +362,6 @@ msgid "The router restarted after installing the packages."
 msgstr ""
 
 msgid "The router restarts. The page opens again when it is back."
-msgstr ""
-
-msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
 msgstr ""
 
 msgid "The settings are kept, and the router installs your packages again."
@@ -416,6 +431,12 @@ msgid "Updates"
 msgstr ""
 
 msgid "Verifying the image…"
+msgstr ""
+
+msgid "Waiting for the internet and DNS to work after the boot, up to %d s more."
+msgstr ""
+
+msgid "Waiting to be installed"
 msgstr ""
 
 msgid "What is kept"

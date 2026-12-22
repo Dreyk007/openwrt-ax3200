@@ -546,11 +546,22 @@ every page change, and polls `luci.fwupdate status` every 5 s only while the res
 `pending`, `waiting` or `running` or the router is restarting (`rebootPending`), stopping
 otherwise. As soon as the restore runs, the modal blocks every page: the update page and the
 Overview drive it from their code, the preload class from `common.createRestoreModal(refresh)`;
-at the restart it waits and opens the update page.
+at the restart it waits and opens the update page. The modal says that the user has nothing to do.
+After a boot the router asks for the first repository every 3 s (a HEAD request, whether somebody
+is logged in or not) and starts once it has got answers for 12 s without a break, because the DNS
+services restart up to 15 s after the WAN has come up; otherwise it makes the first attempt at an
+uptime of 90 s and then waits for the internet. Until then the modal counts down with a bar. Later
+attempts follow after 1, 2, 5 and 10 minutes and then every 30; while there is no connection, the
+router asks every 15 s and starts once it is back. A connection that breaks while apk downloads the
+packages counts as missing internet as well: the attempt is undone and made again. The countdown
+runs on the router's uptime (`packages.next_up` and `uptime` of the status), because the router's
+clock is wrong after a boot until NTP has set it.
 
 *Install later* (`packages_cancel`) sets the restore to `cancelled`: the router does not try again
-by itself, the update page offers *Install now*, and the other pages say so in a short
-notification.
+by itself, the update page lists the packages with *Install now* and *Cancel the installation*, and
+the other pages say so in a short notification. *Cancel the installation* asks and then gives the
+restore up (`packages_dismiss`): in the state `cancelled` it also deletes `packages.json`, `keys/`
+and `repos/`.
 
 When the restore has ended without some of the packages (`failed` or `partial`), the update page
 puts what is left for the user first, in a yellow box with *Try again* and *Hide*, and folds what
@@ -605,7 +616,7 @@ settings backup:
 | File | Fields |
 |---|---|
 | `packages.json` | `added[]` (name, entry, conflict, tag, version, source), `removed[]`, `disabled[]`, `keys[]`, `repos[]`, `saved`, `release` |
-| `restore.json` | `state` (`requested`/`pending`/`waiting`/`running`/`done`/`partial`/`failed`/`cancelled`), `target`, `attempts`, `tried`, `next`, `error`, `result`, `finished`, `reboot` |
+| `restore.json` | `state` (`requested`/`pending`/`waiting`/`running`/`done`/`partial`/`failed`/`cancelled`), `target`, `attempts`, `tried`, `next`, `next_up` (`next` on the router's uptime), `error`, `result`, `finished`, `reboot` |
 | `keys/`, `repos/` | the apk keys and repository files of the saved packages (restored after the update) |
 | `config-before/`, `world.before` | the settings files and the apk world before a running restore |
 
@@ -615,8 +626,10 @@ settings backup:
 ## ubus methods (`luci.fwupdate`)
 
 `status` — the settings, the installed release, the check's `status.json`, the
-`download.json`, the restore state (with the feature and a `pending` or `waiting` restore,
-`packages.saved` lists the added names of `/etc/fwupdate/packages.json`), `updater`
+`download.json`, `uptime` (seconds), the restore state (with the feature and a `pending`,
+`waiting` or `cancelled` restore, `packages.saved` lists the added names of
+`/etc/fwupdate/packages.json`, `saved_hand` those of them not from a repository and
+`saved_removed` the removed ones), `updater`
 (`active`: tag or `null`, `image`: installed tag, `error`: last refusal code or `null`, `bad`:
 marked tags; left out while the module is off and without the feature), and `build` (`name`,
 `features`) from `build.json`; while the module is off only `off: true`, `installed`, `build`,

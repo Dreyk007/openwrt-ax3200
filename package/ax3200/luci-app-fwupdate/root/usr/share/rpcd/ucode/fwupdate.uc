@@ -52,17 +52,24 @@ function asu_installed() {
 	return access('/usr/share/luci/menu.d/luci-app-attendedsysupgrade.json') || access('/usr/bin/owut');
 }
 
-// the saved packages of a restore that is pending or waiting: the turn-off dialog lists them
+// The saved packages of a restore that has not run: saved are the names of the added ones (the
+// turn-off dialog lists them), saved_hand those of them that did not come from a repository and
+// saved_removed the packages of the image that go again
 function restore_status() {
 	const rs = read_json(RESTORE);
-	if (rs && packages_enabled() && (rs.state in [ 'pending', 'waiting' ])) {
+	if (rs && packages_enabled() && (rs.state in [ 'pending', 'waiting', 'cancelled' ])) {
 		const list = read_json(LIST);
-		const names = [];
+		const names = [], hand = [];
 		if (list && type(list.added) == 'array')
 			for (let p in list.added)
-				if (type(p) == 'object' && type(p.name) == 'string')
+				if (type(p) == 'object' && type(p.name) == 'string') {
 					push(names, p.name);
+					if (p.source == 'file')
+						push(hand, p.name);
+				}
 		rs.saved = names;
+		rs.saved_hand = hand;
+		rs.saved_removed = (list && type(list.removed) == 'array') ? list.removed : [];
 	}
 	return rs;
 }
@@ -164,6 +171,8 @@ function status() {
 		asu: asu,
 		asu_alerts: asu && c.get('attendedsysupgrade', 'client', 'login_check_for_upgrades') != '0',
 		packages: restore_status(),
+		// the pages count the seconds to the next attempt on it (packages.next_up)
+		uptime: +split(readfile('/proc/uptime') || '0', ' ')[0],
 		// the time of the last boot: whether the restart after a restore has happened yet
 		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1]
 	};

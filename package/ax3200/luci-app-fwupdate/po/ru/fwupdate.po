@@ -37,6 +37,9 @@ msgstr "Попыток: %d, последняя — %s."
 msgid "Attended Sysupgrade is installed. It offers official OpenWrt firmware, which does not include the changes of this build. Update this build on this page."
 msgstr "Установлен Attended Sysupgrade. Он предлагает официальную прошивку OpenWrt, в которой нет изменений этой сборки. Обновляйте эту сборку на этой странице."
 
+msgid "Back"
+msgstr "Назад"
+
 msgid "Build updates"
 msgstr "Обновления сборки"
 
@@ -45,6 +48,9 @@ msgstr "Обновления сборки выключены. Прошивку �
 
 msgid "Cancel"
 msgstr "Отмена"
+
+msgid "Cancel the installation"
+msgstr "Отменить установку"
 
 msgid "Check for updates automatically"
 msgstr "Проверять обновления автоматически"
@@ -72,6 +78,9 @@ msgstr "Не удалось снова удалить"
 
 msgid "Details"
 msgstr "Подробнее"
+
+msgid "Do not install your packages?"
+msgstr "Не устанавливать ваши пакеты?"
 
 msgid "Do not unplug the router while it installs the firmware."
 msgstr "Не отключайте роутер от питания, пока он устанавливает прошивку."
@@ -337,6 +346,15 @@ msgstr "Роутер скачает обновление (%s МБ), провер
 msgid "The router downloads this version, verifies it and installs it at once."
 msgstr "Роутер скачает эту версию, проверит её и сразу установит."
 
+msgid "The router forgets the list of your packages. You can then only install them by hand: System -> Software."
+msgstr "Роутер забудет список ваших пакетов. После этого их можно будет установить только вручную: Система -> Пакеты."
+
+msgid "The router installs your packages itself, once the internet and DNS work after the boot."
+msgstr "Роутер сам установит ваши пакеты, когда после загрузки заработают интернет и DNS."
+
+msgid "The router installs your packages itself, there is nothing for you to do."
+msgstr "Роутер сам установит ваши пакеты, ничего делать не нужно."
+
 msgid "The router is installing the firmware. Do not unplug it."
 msgstr "Роутер устанавливает прошивку. Не отключайте его от питания."
 
@@ -348,9 +366,6 @@ msgstr "После установки пакетов роутер перезаг
 
 msgid "The router restarts. The page opens again when it is back."
 msgstr "Роутер перезагружается. Страница откроется снова, когда он вернётся."
-
-msgid "The router starts installing your packages at about %s, once the internet and DNS work after the boot."
-msgstr "Роутер начнёт устанавливать ваши пакеты примерно в %s, когда после загрузки заработают интернет и DNS."
 
 msgid "The settings are kept, and the router installs your packages again."
 msgstr "Настройки сохранятся, ваши пакеты роутер установит снова."
@@ -420,6 +435,12 @@ msgstr "Обновления"
 
 msgid "Verifying the image…"
 msgstr "Проверяем образ…"
+
+msgid "Waiting for the internet and DNS to work after the boot, up to %d s more."
+msgstr "Ждём, когда после загрузки заработают интернет и DNS, ещё до %d с."
+
+msgid "Waiting to be installed"
+msgstr "Ожидают установки"
 
 msgid "What is kept"
 msgstr "Что сохранится"

@@ -8,7 +8,7 @@
 'use strict';
 
 import { readfile, writefile, unlink, mkdir, stat, lstat, lsdir } from 'fs';
-import { run, read_json, write_json, log as common_log, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE } from 'fwupdate.common';
+import { q, run, read_json, write_json, log as common_log, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE } from 'fwupdate.common';
 import { installed, tag_key, protected_packages } from 'fwupdate.build';
 import { is_off, turn_on } from 'fwupdate.onoff';
 
@@ -16,11 +16,18 @@ const WORLD = '/etc/apk/world';
 const ROM = '/rom';
 const DB = '/lib/apk/db/installed';
 const PKG_LISTS = '/lib/apk/packages/';
+const REPOS_DIR = '/etc/apk/repositories.d';
 // never removed again, even when the user had removed them: the update page itself and what it needs
 const PROTECTED = [ 'luci-app-fwupdate', 'base-files', 'kernel', 'apk', 'apk-mbedtls', 'apk-openssl' ];
 for (let p in protected_packages)
 	push(PROTECTED, p);
-// seconds between attempts without a connection, then LATER for good
+// the uptime up to which a boot may take to bring the connection up (the page knows it too)
+const BOOT_WAIT = 90;
+// how long the connection has to work without a break before an attempt: the DNS services restart
+// up to 15 s after the WAN has come up
+const SETTLE = 12;
+// seconds between attempts without a connection, then LATER for good; an attempt starts earlier
+// once the connection is back
 const DELAYS = [ 60, 120, 300, 600 ];
 const LATER = 1800;
 const ACTIVE = [ 'pending', 'waiting', 'running' ];
@@ -154,7 +161,7 @@ export function save() {
 	mkdir(ETC);
 	l.keys = save_extra('/etc/apk/keys', KEYS, []);
 	// the official repositories come with the new image and its version
-	l.repos = save_extra('/etc/apk/repositories.d', REPOS, [ 'distfeeds.list' ]);
+	l.repos = save_extra(REPOS_DIR, REPOS, [ 'distfeeds.list' ]);
 	l.saved = time();
 	l.release = release();
 	write_json(LIST, l);
@@ -274,7 +281,8 @@ function apk_reason(out) {
 		return 'space';
 	if (match(out, /UNTRUSTED|signature/))
 		return 'untrusted';
-	if (match(out, /network|DNS|timed out|Connection refused|unreachable/i))
+	// uclient-fetch exits 4 when it cannot connect or the connection breaks
+	if (match(out, /network|DNS|timed out|Connection refused|unreachable|exited with error 4|unexpected end of file/i))
 		return 'network';
 	return 'error';
 }
@@ -393,10 +401,21 @@ function fit(cur, removes, adds, res) {
 	return [ ok_removes, ok_adds ];
 }
 
-// one attempt; 2 means no connection, so that the caller tries again later
-function restore_once() {
+// One attempt; 2 means no connection, so that the caller tries again later. early: soon after a
+// boot that does not mean that there is no internet, the state stays pending
+function restore_once(early) {
 	const st = state() || {};
 	const l = read_json(LIST);
+	const no_connection = (error) => {
+		st.phase = null;
+		st.state = early ? 'pending' : 'waiting';
+		if (early)
+			st.attempts--;
+		else
+			st.error = error;
+		set_state(st);
+		return 2;
+	};
 
 	// the state stays pending or waiting while the connection is checked: until the packages
 	// are being installed, stopping is harmless
@@ -404,6 +423,7 @@ function restore_once() {
 	st.tried = time();
 	st.phase = 'connecting';
 	st.next = null;
+	delete st.next_up;
 	set_state(st);
 
 	if (!l) {
@@ -421,16 +441,13 @@ function restore_once() {
 		revert(prev);
 
 	restore_extra(KEYS, '/etc/apk/keys', l.keys);
-	restore_extra(REPOS, '/etc/apk/repositories.d', l.repos);
+	restore_extra(REPOS, REPOS_DIR, l.repos);
 
 	const u = run('apk update --timeout 20');
 	st.phase = null;
 	if (!match(u[1], /OK: [1-9][0-9]* distinct packages available/)) {
-		st.state = 'waiting';
-		st.error = apk_error(u[1]);
-		set_state(st);
 		log('no connection to the package repositories, trying again later');
-		return 2;
+		return no_connection(apk_error(u[1]));
 	}
 	st.state = 'running';
 	set_state(st);
@@ -467,12 +484,14 @@ function restore_once() {
 			if (t[0] != 0) {
 				revert(before);
 				unlink(WORLD_BEFORE);
-				const reason = apk_reason(t[1]);
-				st.state = (reason == 'network') ? 'waiting' : 'failed';
-				st.error = apk_error(t[1]);
+				const error = apk_error(t[1]);
+				log('installing the packages failed: ' + replace(error, '\n', ' '));
+				if (apk_reason(t[1]) == 'network')
+					return no_connection(error);
+				st.state = 'failed';
+				st.error = error;
 				set_state(st);
-				log('installing the packages failed: ' + replace(st.error, '\n', ' '));
-				return (reason == 'network') ? 2 : 1;
+				return 1;
 			}
 			// an apk of the user that ran just before this one may have replaced the world
 			if (!same_world(readfile(WORLD), world_expected))
@@ -568,30 +587,74 @@ function restore_once() {
 	return 0;
 }
 
-// the time of the next attempt, for the page, then the wait for it
-function wait_until(delay) {
+function uptime() {
+	return +split(readfile('/proc/uptime') || '0', ' ')[0];
+}
+
+// The time of the next attempt, for the page. next_up is the same on the router's uptime: its
+// clock is wrong after a boot until NTP has set it.
+function announce(delay) {
 	const st = state();
 	if (st && (st.state in ACTIVE)) {
 		st.next = time() + delay;
+		st.next_up = int(uptime()) + delay;
 		set_state(st);
 	}
-	sleep(delay * 1000);
+}
+
+// Do the internet and DNS work? One short request to a repository, the official ones first; any
+// answer will do. An apk update instead would hang on every repository while DNS is not up.
+function online() {
+	for (let f in [ 'distfeeds.list', ...filter(lsdir(REPOS_DIR) || [], (n) => n != 'distfeeds.list') ])
+		for (let l in split(readfile(REPOS_DIR + '/' + f) || '', '\n')) {
+			const m = match(l, /^(@[^ ]+ +)?(https?:\/\/[^ ]+)/);
+			if (m)
+				return run('curl -sI -o /dev/null --connect-timeout 3 -m 5 ' + q(m[2]))[0] == 0;
+		}
+	return false;
+}
+
+// Waits delay seconds, or until the connection has worked for SETTLE seconds: then true. While it
+// does not work it is asked for every step seconds.
+function wait_online(delay, step) {
+	const end = uptime() + delay;
+	let since = null;
+	for (let now = uptime(); now < end; now = uptime()) {
+		if (!online())
+			since = null;
+		else if (since == null)
+			since = now;
+		else if (now - since >= SETTLE)
+			return true;
+		sleep(int(min((since == null) ? step : 3, end - now) * 1000));
+	}
+	return false;
 }
 
 export function restore() {
-	// right after a boot the connection and the encrypted DNS need about half a minute
-	const up = +split(readfile('/proc/uptime') || '0', ' ')[0];
-	if (up < 90)
-		wait_until(int(90 - up));
+	const active = () => ((state() || {}).state in ACTIVE);
 
-	for (let n = 0; ; n++) {
-		const st = state();
-		if (!st || !(st.state in ACTIVE))
+	// After a boot the connection and the encrypted DNS need up to a minute: start as soon as they
+	// work. Only without them at BOOT_WAIT there is no internet.
+	for (let left = BOOT_WAIT - uptime(); left > 0; left = BOOT_WAIT - uptime()) {
+		announce(int(left));
+		if (wait_online(left, 3) && (!active() || restore_once(true) != 2))
 			return 0;
+	}
+
+	for (let n = 0; active(); n++) {
+		const connected = online();
 		if (restore_once() != 2)
 			return 0;
-		wait_until(n < length(DELAYS) ? DELAYS[n] : LATER);
+		const delay = n < length(DELAYS) ? DELAYS[n] : LATER;
+		announce(delay);
+		// with a connection it was the repositories that failed: leave them alone until then
+		if (connected)
+			sleep(delay * 1000);
+		else
+			wait_online(delay, 15);
 	}
+	return 0;
 };
 
 function restart_service() {
@@ -625,6 +688,12 @@ export function dismiss() {
 	const st = state();
 	if (st && (st.state in ACTIVE))
 		return 1;
+	// put off and now given up: the list and the files kept for it go too
+	if (st && st.state == 'cancelled') {
+		unlink(LIST);
+		system('rm -rf ' + KEYS + ' ' + REPOS);
+		log('the kept packages are not installed: cancelled by the user');
+	}
 	unlink(RESTORE);
 	unlink(WORLD_BEFORE);
 	system('rm -rf ' + SNAPSHOT);

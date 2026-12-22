@@ -221,6 +221,36 @@ function renderResult(v, pk, button) {
 	return items;
 }
 
+/* the packages of a restore that was put off; an older image does not name them */
+function savedLines(pk) {
+	const saved = pk.saved || [], hand = pk.saved_hand || [], removed = pk.saved_removed || [];
+	const again = saved.filter(function(n) { return hand.indexOf(n) < 0; });
+	return [
+		again.length ? packageList(_('Waiting to be installed'), again) : '',
+		removed.length ? packageList(_('Firmware packages you removed will be removed again'), removed) : '',
+		hand.length ? packageList(_('Installed not from a repository (from a file or by a script), to be installed again by hand'), hand) : ''
+	];
+}
+
+/* giving up a restore that was put off deletes the list of the packages: ask first */
+function askGiveUp(v) {
+	ui.showModal(_('Do not install your packages?'), [
+		E('p', _('The router forgets the list of your packages. You can then only install them by hand: System -> Software.')),
+		common.dialogButtons([
+			E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Back')),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-negative',
+				'click': ui.createHandlerFn(v, function() {
+					return common.callPackagesDismiss().then(L.bind(function() {
+						ui.hideModal();
+						return this.pollStatus();
+					}, this));
+				})
+			}, _('Cancel the installation'))
+		])
+	]);
+}
+
 /* the section of the update page: what happens and happened to the user's packages */
 function render(v) {
 	const pk = v.data.packages;
@@ -237,7 +267,7 @@ function render(v) {
 		if (pk.phase == 'connecting')
 			items.push(E('p', { 'class': 'spinning' }, _('Checking the connection to the package repositories…')));
 		else if (pk.next)
-			items.push(E('p', _('The router starts installing your packages at about %s, once the internet and DNS work after the boot.').format(common.fmtClock(pk.next))));
+			items.push(E('p', { 'class': 'spinning' }, _('The router installs your packages itself, once the internet and DNS work after the boot.')));
 		else
 			items.push(E('p', { 'class': 'spinning' }, _('Your packages are installed in a moment.')));
 		items.push(rebootNote(), buttonRow([ button(_('Install later'), common.callPackagesCancel) ]));
@@ -251,8 +281,10 @@ function render(v) {
 		items.push(common.waitingBox(pk, L.bind(v.pollStatus, v)));
 		break;
 	case 'cancelled':
-		items.push(E('p', _('You have put off installing your packages.')),
-			buttonRow([ button(_('Install now'), common.callPackagesRetry, true), button(_('Hide'), common.callPackagesDismiss) ]));
+		items.push(E('p', _('You have put off installing your packages.')), ...savedLines(pk), buttonRow([
+			button(_('Install now'), common.callPackagesRetry, true),
+			E('button', { 'class': 'btn cbi-button', 'click': L.bind(askGiveUp, null, v) }, _('Cancel the installation'))
+		]));
 		break;
 	default:
 		items.push(...renderResult(v, pk, button));
