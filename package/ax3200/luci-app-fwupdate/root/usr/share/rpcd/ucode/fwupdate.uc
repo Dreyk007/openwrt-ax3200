@@ -286,7 +286,7 @@ function only_on(fn) {
 	return (req) => is_off() ? { error: 'off' } : fn(req);
 }
 
-// source and call: disabled without the self-update feature, off while the module is off
+// source: disabled without the self-update feature, off while the module is off
 function feature_on(fn) {
 	return (req) => !features.self_update ? { error: 'disabled' } : (is_off() ? { error: 'off' } : fn(req));
 }
@@ -328,10 +328,10 @@ const methods = {
 		args: { path: '' },
 		call: feature_on((req) => package_source(req.args.path))
 	},
-	// a method of the active updater package's command code
+	// a method of the updater's command code: the active package's, else the built-in one
 	call: {
 		args: { method: '', args: {} },
-		call: feature_on((req) => call_rpc(req.args.method, req.args.args))
+		call: only_on((req) => call_rpc(req.args.method, req.args.args))
 	}
 };
 

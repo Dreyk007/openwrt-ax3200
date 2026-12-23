@@ -58,7 +58,8 @@ the modular updater, whose release file may name none.
 
 With `CONFIG_FWUPDATE_SELF_UPDATE` off the image installs no `selfupdate.uc`, no keys and no
 `loader.js`; the launchers run the built-in code only, the page and the Overview load the
-built-in code directly, and the `source` and `call` methods answer `{"error":"disabled"}`.
+built-in code directly, the `source` method answers `{"error":"disabled"}`, and the page offers no
+rollback.
 
 With `CONFIG_FWUPDATE_PACKAGES` off the package installs neither `fwupdate-packages` nor the
 `packages.uc`/`cli_packages.uc` modules, the `cmd/fwupdate-packages.uc` entry, the `packages.js`
@@ -652,8 +653,8 @@ through the launcher under its 20 s deadline and answers the printed JSON, or
 
 Without the *Keep my packages* feature the `packages*` methods answer `{"error":"disabled"}`
 and `upgrade` ignores `packages: true`. While the module is off every method but `status` and
-`module` answers `{"error":"off"}`. With `CONFIG_FWUPDATE_SELF_UPDATE` off `source` and `call`
-answer `{"error":"disabled"}`.
+`module` answers `{"error":"off"}`. With `CONFIG_FWUPDATE_SELF_UPDATE` off `source` answers
+`{"error":"disabled"}`.
 
 ## API level 1
 
