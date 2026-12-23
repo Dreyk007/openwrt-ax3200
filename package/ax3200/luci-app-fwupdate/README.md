@@ -150,7 +150,7 @@ fwupdate-packages forget          # drop such a request
 fwupdate-packages boot    # first boot after a flash: a request for this release becomes pending
 fwupdate-packages pending # exit 0 while a restore waits to run
 fwupdate-packages restore # install the saved packages, retry without a connection
-fwupdate-packages retry | cancel | dismiss | status
+fwupdate-packages retry | cancel | dismiss | close | status
 ```
 
 Exit codes: `0` done, `2` no connection (worth trying again soon), `1` any other error, `100`
@@ -567,9 +567,12 @@ and `repos/`.
 When the restore has ended without some of the packages (`failed` or `partial`), the update page
 puts what is left for the user first, in a yellow box with *Try again* and *Hide*, and folds what
 was installed and changed below it. The Overview shows a yellow notice that names the packages, at
-most eight per line: those not installed, not removed again and to be installed by hand. Both
-yellow notices of the Overview stand alone; a notice about a new release follows once they are
-closed.
+most eight per line: those not installed, not removed again and to be installed by hand. A package
+that the user has installed since then leaves both by itself (`status` takes it out of the result);
+with nothing left the restore is `done` and the notice is gone. *Close* removes that notice for
+good (`packages_close` sets `closed` in `restore.json`), while the update page shows the result
+until *Hide*. Both yellow notices of the Overview stand alone; a notice about a new release follows
+once they are closed.
 
 The page and notice code are modules that do not render by themselves (`baseclass` classes).
 The page module's `load()` and `render()` run with the loader view as `this`; the loader copies
@@ -617,7 +620,7 @@ settings backup:
 | File | Fields |
 |---|---|
 | `packages.json` | `added[]` (name, entry, conflict, tag, version, source), `removed[]`, `disabled[]`, `keys[]`, `repos[]`, `saved`, `release` |
-| `restore.json` | `state` (`requested`/`pending`/`waiting`/`running`/`done`/`partial`/`failed`/`cancelled`), `target`, `attempts`, `tried`, `next`, `next_up` (`next` on the router's uptime), `error`, `result`, `finished`, `reboot` |
+| `restore.json` | `state` (`requested`/`pending`/`waiting`/`running`/`done`/`partial`/`failed`/`cancelled`), `target`, `attempts`, `tried`, `next`, `next_up` (`next` on the router's uptime), `error`, `result`, `finished`, `reboot`, `closed` (the Overview notice about the result was closed) |
 | `keys/`, `repos/` | the apk keys and repository files of the saved packages (restored after the update) |
 | `config-before/`, `world.before` | the settings files and the apk world before a running restore |
 
@@ -648,8 +651,8 @@ manifest lists, answers `{"tag": <tag>, "source": <file content>}`; otherwise
 `{"error":"builtin"}`. `call {method, args}` (ACL write) — runs `fwupdate rpc <method> <json>`
 through the launcher under its 20 s deadline and answers the printed JSON, or
 `{"error":"call"}`. The updater code of R18 answers `download_start`, `download_cancel`,
-`rollback_start {tag}`, `rollback_cancel` and `rollback_install {tag, packages}` through `call`
-(see *Rollback to an earlier release* and the paragraph before it); an image whose updater code predates them answers `{"error":"no_method"}`.
+`rollback_start {tag}`, `rollback_cancel`, `rollback_install {tag, packages}` and `packages_close`
+through `call` (see *Rollback to an earlier release* and the paragraphs before it); an image whose updater code predates them answers `{"error":"no_method"}`.
 
 Without the *Keep my packages* feature the `packages*` methods answer `{"error":"disabled"}`
 and `upgrade` ignores `packages: true`. While the module is off every method but `status` and
@@ -666,8 +669,8 @@ The core in the image has interface level 1 (`api` in `build.json`). Level 1 con
   `fwupdate.selfupdate` (`active_tag`, `active_dir`, `status`, `take`, `boot`, `drop`, `crash`);
 - the plugin's methods and answers (`status` with `updater`, `source`, `call`, `off`,
   `disabled`, the packages methods); `call` runs the updater code's own methods
-  (`download_start`, `download_cancel`, `rollback_start`, `rollback_cancel`, `rollback_install`
-  in R18);
+  (`download_start`, `download_cancel`, `rollback_start`, `rollback_cancel`, `rollback_install`,
+  `packages_close` in R18);
 - the files under `/tmp/fwupdate` and `/etc/fwupdate`;
 - `build.json`;
 - the uci options (`fwupdate.settings.*`);

@@ -8,11 +8,12 @@
 
 import { readfile, stat, access, unlink, popen } from 'fs';
 import { cursor } from 'uci';
-import { read_json, q, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
+import { read_json, write_json, q, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
 import { name as build_name, features, installed, support as build_support } from 'fwupdate.build';
 import { is_off, turn_off, turn_on } from 'fwupdate.onoff';
 
 const PACKAGES = '/usr/libexec/fwupdate-packages';
+const APK_DB = '/lib/apk/db/installed';
 
 function packages_enabled() {
 	return !!features.packages;
@@ -52,6 +53,28 @@ function asu_installed() {
 	return access('/usr/share/luci/menu.d/luci-app-attendedsysupgrade.json') || access('/usr/bin/owut');
 }
 
+// A restore that ended without some packages, when the user has installed them since: they leave
+// the result for good, and with nothing left the restore is done. Removing one of them later
+// does not bring it back.
+function drop_installed(rs) {
+	const res = rs.result;
+	const failed = res.failed || [], hand = res.manual || [];
+	const db = '\n' + (readfile(APK_DB) || '');
+	const missing = (p) => index(db, '\nP:' + p.name + '\n') < 0;
+	const failed_left = filter(failed, (f) => f.action != 'install' || missing(f));
+	const hand_left = filter(hand, missing);
+
+	if (length(failed_left) == length(failed) && length(hand_left) == length(hand))
+		return;
+	res.failed = failed_left;
+	res.manual = hand_left;
+	if (!length(failed_left) && !length(hand_left)) {
+		rs.state = 'done';
+		rs.error = null;
+	}
+	write_json(RESTORE, rs);
+}
+
 // The saved packages of a restore that has not run: saved are the names of the added ones (the
 // turn-off dialog lists them), saved_hand those of them that did not come from a repository and
 // saved_removed the packages of the image that go again
@@ -70,6 +93,9 @@ function restore_status() {
 		rs.saved = names;
 		rs.saved_hand = hand;
 		rs.saved_removed = (list && type(list.removed) == 'array') ? list.removed : [];
+	}
+	else if (rs && packages_enabled() && (rs.state in [ 'partial', 'failed' ]) && type(rs.result) == 'object') {
+		drop_installed(rs);
 	}
 	return rs;
 }

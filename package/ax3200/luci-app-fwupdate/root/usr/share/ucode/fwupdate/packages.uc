@@ -380,7 +380,7 @@ function fit(cur, removes, adds, res) {
 			}
 		}
 		if (found == null) {
-			push(res.failed, { name: x[0].name, action: 'install', reason: apk_reason(x[1]), message: apk_error(x[1]) });
+			push(res.failed, { name: x[0].name, action: x[0].conflict ? 'conflict' : 'install', reason: apk_reason(x[1]), message: apk_error(x[1]) });
 			continue;
 		}
 		push(ok_adds, x[0]);
@@ -697,6 +697,17 @@ export function dismiss() {
 	unlink(RESTORE);
 	unlink(WORLD_BEFORE);
 	system('rm -rf ' + SNAPSHOT);
+	return 0;
+};
+
+// the user closed the Overview notice about the packages that did not come back: it stays away,
+// the update page still shows the result
+export function close() {
+	const st = state();
+	if (!st || !(st.state in [ 'partial', 'failed' ]))
+		return 1;
+	st.closed = true;
+	set_state(st);
 	return 0;
 };
 

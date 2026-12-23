@@ -14,7 +14,7 @@
 //   fwupdate-packages pending        exit 0 while a restore waits to run
 //   fwupdate-packages restore        install the saved packages; without a connection try again
 //                                    later until it gets through (run by /etc/init.d/fwupdate)
-//   fwupdate-packages retry | cancel | dismiss | status
+//   fwupdate-packages retry | cancel | dismiss | close | status
 //
 // The switch is checked first. Then the active verified updater package runs its copy of the
 // command code; a crash, exception or timeout marks the package bad and the built-in code runs

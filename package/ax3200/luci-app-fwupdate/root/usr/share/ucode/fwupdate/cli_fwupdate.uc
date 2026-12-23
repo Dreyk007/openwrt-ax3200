@@ -20,6 +20,9 @@ rpc_methods.download_cancel = () => download_cancel();
 rpc_methods.rollback_start = (args) => rollback_start(args.tag || '');
 rpc_methods.rollback_cancel = () => rollback_cancel();
 rpc_methods.rollback_install = (args) => rollback_install(args);
+rpc_methods.packages_close = () => ({
+	result: (system([ '/usr/libexec/fwupdate-packages', 'close' ]) == 0) ? 'ok' : 'error'
+});
 
 function self_root() {
 	const s = (type(SCRIPT_NAME) == 'string') ? SCRIPT_NAME : '';

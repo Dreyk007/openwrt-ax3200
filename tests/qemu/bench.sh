@@ -3101,6 +3101,41 @@ assert p.get("saved_hand") == [] and type(p.get("saved_removed")) == list, json.
     [ ! -s "$W/onoff-give-up.txt" ] || { echo "left: $(cat "$W/onoff-give-up.txt")"; return 1; }
 }
 
+fwu_left() { # <python expression of p, the packages of status>
+    r 'ubus call luci.fwupdate status' | python3 -c 'import json, sys
+p = json.load(sys.stdin).get("packages") or {}
+r = p.get("result") or {}
+hand = [x["name"] for x in r.get("manual") or []]
+failed = [x["name"] for x in r.get("failed") or []]
+assert eval(sys.argv[1]), json.dumps(p)[:400]' "$1"
+}
+
+t_onoff_left() { # the result of a restore: closing its notice stays, packages installed since leave it for good
+    local rc=0
+    r 'sh -s' <<'EOS' || return 1
+set -e
+mkdir -p /etc/fwupdate
+apk del tree >/dev/null 2>&1 || true
+tag=$(sed -n "s/^RELEASE=.//p" /etc/ax3200_release | tr -d "'")
+now=$(date +%s)
+printf '{"state":"partial","target":"%s","attempts":1,"finished":%s,"reboot":false,"result":{"installed":[],"deps":0,"removed":[],"replaced":[],"disabled":[],"changed":[],"failed":[{"name":"no-such-package","action":"install","reason":"not_found","message":""}],"manual":[{"name":"tree","version":"1"}]}}\n' "$tag" "$now" > /etc/fwupdate/restore.json
+EOS
+    fwu_left 'p["state"] == "partial" and hand == ["tree"] and failed == ["no-such-package"] and not p.get("closed")' || rc=1
+    r "ubus call luci.fwupdate call '{\"method\":\"packages_close\",\"args\":{}}'" | grep -q '"ok"' ||
+        { echo "packages_close did not answer ok"; rc=1; }
+    fwu_left 'p["state"] == "partial" and hand == ["tree"] and p.get("closed") is True' || rc=1
+    r 'apk add tree >/dev/null 2>&1' || { echo "tree did not install"; rc=1; }
+    fwu_left 'p["state"] == "partial" and hand == [] and failed == ["no-such-package"]' || rc=1
+    r 'apk del tree >/dev/null 2>&1' || rc=1
+    fwu_left 'hand == [] and failed == ["no-such-package"]' || rc=1
+    # the last one: the restore is done
+    r 'apk add tree >/dev/null 2>&1; sed -i "s/no-such-package/tree/" /etc/fwupdate/restore.json' || rc=1
+    fwu_left 'p["state"] == "done" and hand == [] and failed == []' || rc=1
+    r '/usr/libexec/fwupdate-packages close' && { echo "close works on a restore that is done"; rc=1; }
+    r '/usr/libexec/fwupdate-packages dismiss; apk del tree >/dev/null 2>&1; test ! -e /etc/fwupdate/restore.json' || rc=1
+    return "$rc"
+}
+
 t_onoff_early() { # no connection, then it is back: the restore starts before its next attempt is due
     local st next tried rc=0
     fwu_onoff_restore_wait || return 1
@@ -3318,6 +3353,7 @@ test_onoff_group() {
     fi
     check "a waiting restore lists its saved packages in status, and turning off cancels it" t_onoff_wait_restore
     check "a restore that was put off lists its packages in status, and giving it up deletes the list" t_onoff_give_up
+    check "packages installed by hand leave the result of a restore, and its closed notice stays closed" t_onoff_left
     check "a restore without a connection starts as soon as the connection is back" t_onoff_early
     check "turning off is refused while a download runs" t_onoff_busy
     check "turning off: disabled 1, enabled 0, notify 0, no fwupdate instance, no /tmp/fwupdate" t_onoff_off

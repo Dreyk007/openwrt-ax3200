@@ -35,7 +35,7 @@ function callStatus() {
 	});
 }
 
-/* the download and rollback rpc methods of the updater code, through the core's call {method, args} */
+/* the rpc methods of the updater code, through the core's call {method, args} */
 function callDownloadStart() {
 	return callFwRpc('download_start', {});
 }
@@ -50,6 +50,9 @@ function callRollbackCancel() {
 }
 function callRollbackInstall(tag, packages) {
 	return callFwRpc('rollback_install', { tag: tag, packages: !!packages });
+}
+function callPackagesClose() {
+	return callFwRpc('packages_close', {});
 }
 
 /* the page checks again when it opens and the last successful check is older than this (seconds) */
@@ -502,7 +505,7 @@ function createRestoreModal(onChange) {
 return baseclass.extend({
 	callStatus, callModule, callCheck, callDownloadStart, callDownloadCancel, callUpgrade,
 	callSkip, callAsuOff, callPackages, callPackagesSave,
-	callPackagesRetry, callPackagesCancel, callPackagesDismiss,
+	callPackagesRetry, callPackagesCancel, callPackagesDismiss, callPackagesClose,
 	callRollbackStart, callRollbackCancel, callRollbackInstall, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,

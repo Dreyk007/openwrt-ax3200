@@ -35,11 +35,13 @@ export function main(args) {
 		return packages.cancel();
 	case 'dismiss':
 		return packages.dismiss();
+	case 'close':
+		return packages.close();
 	case 'status':
 		print(sprintf('%J\n', packages.status()));
 		return 0;
 	default:
-		warn('usage: fwupdate-packages list|save|request <tag>|forget|boot|pending|restore|retry|cancel|dismiss|status\n');
+		warn('usage: fwupdate-packages list|save|request <tag>|forget|boot|pending|restore|retry|cancel|dismiss|close|status\n');
 		return 1;
 	}
 };

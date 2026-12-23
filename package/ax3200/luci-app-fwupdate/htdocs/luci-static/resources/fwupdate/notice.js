@@ -18,11 +18,13 @@ function pending(d) {
 
 /*
  * The restore of the user's packages after an update while it runs, waits or restarts the
- * router, and when it did not install everything; null otherwise.
+ * router, and when it did not install everything, until the user closes that; null otherwise.
  */
 function packagesNotice(d) {
 	const pk = d && d.packages;
 	if (!d || d.off || !pk || !(pk.state in { pending: 1, running: 1, waiting: 1, failed: 1, partial: 1 } || common.rebootPending(d)))
+		return null;
+	if (pk.closed && !common.rebootPending(d))
 		return null;
 	return Object.assign({ restarting: common.rebootPending(d) }, pk);
 }
@@ -142,8 +144,10 @@ function refresh() {
 }
 
 function keyOf(st, pk) {
+	const res = (pk && pk.result) || {};
 	return JSON.stringify([ st ? [ st.latest.tag, st.method, st.releases ] : null,
-		pk ? [ pk.state, pk.phase, pk.next, pk.attempts || 0, pk.tried || 0, pk.finished || 0, pk.restarting ] : null ]);
+		pk ? [ pk.state, pk.phase, pk.next, pk.attempts || 0, pk.tried || 0, pk.finished || 0, pk.restarting,
+			(res.failed || []).length, (res.manual || []).length ] : null ]);
 }
 
 function update() {
@@ -183,7 +187,12 @@ function update() {
 		noticeWarning = warning;
 		const close = notice.lastElementChild.querySelector('button');
 		if (close)
-			close.addEventListener('click', function() { closedKeys[noticeKey] = true; });
+			close.addEventListener('click', function() {
+				closedKeys[noticeKey] = true;
+				/* for good, on every page load and in every browser */
+				if (incomplete(lastPackages))
+					L.resolveDefault(common.callPackagesClose(), null);
+			});
 	}
 	noticeKey = key;
 }
