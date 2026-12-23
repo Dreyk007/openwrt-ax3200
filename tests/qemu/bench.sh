@@ -3921,11 +3921,21 @@ rb_err_module_off() {
     rb_wait_check || { echo "check after turning the module on found no rollback list"; return 1; }
 }
 
+rb_check() { # a check soon after a restart: the guest's WAN and DNS may need some seconds more
+    local _
+    for _ in $(seq 10); do
+        r '/usr/libexec/fwupdate check' && return 0
+        sleep 3
+    done
+    echo "fwupdate check failed 10 times: $(r 'logread -e fwupdate | tail -n 3' 2>&1)"
+    return 1
+}
+
 rb_target_round() { # <r17|r16>: rollback, target restore, target page back to $FWU_TAG
     local t="$1" tag out
     tag="$(rb_tag "$t")"
     r 'apk add kmod-dummy tree >/dev/null 2>&1; apk info -e kmod-dummy >/dev/null && apk info -e tree >/dev/null' || return 1
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/rb-uci-before-$t.txt" || return 1
     out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || return 1
     printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { echo "rollback_start $t: $out"; return 1; }
@@ -3947,7 +3957,7 @@ rb_target_round() { # <r17|r16>: rollback, target restore, target page back to $
         { echo "modprobe dummy failed on $t: $(r 'modprobe dummy' 2>&1)"; return 1; }
     printf 'kmod-dummy on %s: %s\n' "$t" "$(r 'apk info -v kmod-dummy 2>/dev/null | head -n 1')" > "$W/rb-kmod-$t.txt"
     # the target's own updater offers this release and takes it back with Keep my packages
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG' and s['update'] is True and s['method'] == 'auto'" ||
         { echo "status on $t: $(r 'cat /tmp/fwupdate/status.json 2>/dev/null' | head -c 400)"; return 1; }
     r '/usr/libexec/fwupdate download' || return 1
@@ -4057,7 +4067,7 @@ rb_uci_dump() {
 
 rb_rollback_install_and_boot() { # <prefix> <tag>: from the current guest, roll back and wait for the target boot
     local prefix="$1" tag="$2" out
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     out="$(rb_call rollback_start "{\"tag\":\"$tag\"}")" || return 1
     printf '%s' "$out" | grep -Eq '"result"[[:space:]]*:[[:space:]]*"started"' || { echo "rollback_start $tag: $out"; return 1; }
     rb_download_wait > "$W/rb-download-$prefix.json" || { echo "the rollback download of $tag did not finish"; return 1; }
@@ -4084,7 +4094,7 @@ rb_r17_package_round() { # R17 twin running R18's updater package: rollback to r
     rb_install_bench_key || return 1
     fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$RB_PKG_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
     rb_prepare_targets || return 1
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     r '/usr/libexec/fwupdate updater status' > "$W/rb-r17p-updater.json" || return 1
     python3 - "$W/rb-r17p-updater.json" "$FWU_TAG" <<'PY' || { echo "updater status: $(cat "$W/rb-r17p-updater.json")"; return 1; }
 import json, sys
@@ -4099,12 +4109,12 @@ d = json.load(open(p))
 d.pop('rollback_min', None)
 json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
 PY
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     fwu_json /tmp/fwupdate/status.json "[r['tag'] for r in s.get('rollback', {}).get('releases', [])] == ['$tag16', '$(rb_tag r15)']" ||
         { echo "status on R17 with the R18 package (no rollback_min): $(r 'cat /tmp/fwupdate/status.json' | head -c 500)"; return 1; }
     fwu_release "$FWU_TAG" "$FWU_SRV/release.json" "-" "$RB_PKG_DIR/fwupdate-$FWU_TAG.tar.gz" || return 1
     rb_prepare_targets || return 1
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     rb_uci_dump > "$W/rb-uci-r17p16-before.txt" || return 1
     rb_rollback_install_and_boot rb-r17p16 "$tag16" || return 1
     rb_uci_dump > "$W/rb-uci-r17p16-target.txt" || return 1
@@ -4114,7 +4124,7 @@ PY
     rb_restore_after_flash r17p16 || return 1
     r 'apk info -e tree >/dev/null && apk info -e kmod-dummy >/dev/null' || return 1
     r 'modprobe dummy && grep -q "^dummy " /proc/modules' || return 1
-    r '/usr/libexec/fwupdate check' || return 1
+    rb_check || return 1
     fwu_json /tmp/fwupdate/status.json "s['latest']['tag'] == '$FWU_TAG' and s['update'] is True and s['method'] == 'auto'" || return 1
     r '/usr/libexec/fwupdate download' || return 1
     fwu_json /tmp/fwupdate/download.json "s['state'] == 'ready' and s['tag'] == '$FWU_TAG'" || return 1
