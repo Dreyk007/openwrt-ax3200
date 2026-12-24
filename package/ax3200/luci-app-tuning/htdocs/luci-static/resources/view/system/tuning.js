@@ -321,6 +321,7 @@ return view.extend({
 			row(L1.steering.title, valueText(L1, 'steering', cur.steering)),
 			row(L1.governor.title, gov),
 			row(L1.sqm.title, sqm),
+			s.sqm.other_interfaces.length ? row(_('SQM on other interfaces'), s.sqm.other_interfaces.join(', ')) : '',
 			row(_('CPU load'), this.cpu != null ? this.cpu + '%' : '…'),
 			row(_('CPU frequency'), s.freq_khz ? _('%d MHz').format(Math.round(s.freq_khz / 1000)) : '?'),
 			row(_('PPE entries in use'), String(s.ppe_bound)),
@@ -513,6 +514,13 @@ return view.extend({
 		});
 		if (t.sqm && (!cur.sqm || this.dl != sqm.download || this.ul != sqm.upload))
 			out.push(_('SQM rates: %s / %s Mbit/s').format(this.rateText(this.dl, sqm.download) || '?', this.rateText(this.ul, sqm.upload) || '?'));
+		/* what applying does to the queues besides, no reason to apply on its own */
+		if (out.length && t.sqm) {
+			if (sqm.interface && sqm.interface != sqm.wan_device)
+				out.push(_('SQM interface: %s → %s').format(sqm.interface, sqm.wan_device));
+			if (sqm.wan_queues > 1)
+				out.push(_('SQM queues on the WAN: %d → 1').format(sqm.wan_queues));
+		}
 		return out;
 	},
 
@@ -520,7 +528,7 @@ return view.extend({
 	conflicts: function() {
 		const t = this.target();
 		const codes = [];
-		if (t.sqm && t.offload == 'hardware')
+		if ((t.sqm || this.status.sqm.other_interfaces.length) && t.offload == 'hardware')
 			codes.push('sqm_hw_offload');
 		if (t.bridger && !t.wed)
 			codes.push('bridger_without_wed');

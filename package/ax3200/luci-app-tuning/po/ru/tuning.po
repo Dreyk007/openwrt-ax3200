@@ -175,8 +175,17 @@ msgstr "SQM (медленный канал)"
 msgid "SQM does not work together with hardware flow offloading."
 msgstr "SQM не работает вместе с аппаратным ускорением потоков."
 
+msgid "SQM interface: %s → %s"
+msgstr "Интерфейс SQM: %s → %s"
+
 msgid "SQM needs the sqm-scripts package."
 msgstr "Для SQM нужен пакет sqm-scripts."
+
+msgid "SQM on other interfaces"
+msgstr "SQM на других интерфейсах"
+
+msgid "SQM queues on the WAN: %d → 1"
+msgstr "Очереди SQM на WAN: %d → 1"
 
 msgid "SQM rates"
 msgstr "Скорости SQM"

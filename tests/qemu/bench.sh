@@ -777,6 +777,61 @@ exit "$rc"
 EOF
 }
 
+t_tuning_sqm_queue() { # the mode finds the queue of the WAN among several, wherever it stands
+    r 'sh -s' <<'EOF'
+wan=$(uci get network.wan.device)
+apply() { # mode, download and upload in kbit/s
+    ubus call luci.tuning apply "{\"profile\":\"$1\",\"settings\":{},\"sqm_download\":${2:-0},\"sqm_upload\":${3:-0}}" |
+        grep -q '"result": "ok"' || rc=1
+}
+queues() { # one per argument: interface enabled download upload
+    local q
+    for q in "$@"; do
+        printf "config queue\n\toption interface '%s'\n\toption enabled '%s'\n\toption download '%s'\n\toption upload '%s'\n" $q
+        printf "\toption qdisc 'cake'\n\toption script 'piece_of_cake.qos'\n"
+    done > /etc/config/sqm
+}
+expect() { # is SQM on for the page, then the queues
+    local i=0 o got
+    got="$(ubus call luci.tuning status | grep -o '"sqm": [tf][a-z]*' | cut -d' ' -f2)"
+    while uci -q get "sqm.@queue[$i]" >/dev/null; do
+        got="$got;"
+        for o in interface enabled download upload; do got="$got $(uci -q get "sqm.@queue[$i].$o")"; done
+        i=$((i + 1))
+    done
+    [ "$got" = "$1" ] && return
+    echo "SQM: $got, expected: $1"
+    rc=1
+}
+rc=0
+cp /etc/config/sqm /etc/config/tuning /tmp/
+# the queue in use is the second one, behind one of the LAN or the example of sqm-scripts
+queues 'br-lan 0 73000 8000' "$wan 1 12500 384"
+expect "true; br-lan 0 73000 8000; $wan 1 12500 384"
+apply balanced
+expect "false; br-lan 0 73000 8000; $wan 0 12500 384"
+queues 'eth9 0 85000 10000' "$wan 1 12500 384" "$wan 1 30000 5000"
+apply sqm 50000 20000
+expect "true; eth9 0 85000 10000; $wan 1 50000 20000; $wan 0 30000 5000"
+tc qdisc show dev "$wan" | grep -q 'cake.*bandwidth 20Mbit' || { echo "no CAKE with 20 Mbit/s on $wan"; rc=1; }
+# a queue of the LAN alone is not SQM on the WAN, and it stays
+queues 'br-lan 1 20000 30000'
+expect "false; br-lan 1 20000 30000"
+apply sqm 50000 20000
+expect "true; br-lan 1 20000 30000; $wan 1 50000 20000"
+apply balanced
+expect "false; br-lan 1 20000 30000; $wan 0 50000 20000"
+ubus call luci.tuning status | grep -q '"sqm_hw_offload"' || { echo "no warning about SQM with hardware offloading"; rc=1; }
+# the connection above the WAN device is the WAN too
+queues 'pppoe-wan 1 12500 384'
+apply sqm
+expect "true; $wan 1 12500 384"
+mv /tmp/sqm /tmp/tuning /etc/config/
+apply balanced
+exit "$rc"
+EOF
+}
+
 t_tuning_bridger_count() { # nothing is in hardware here, though bridger's BPF program is on eth0
     r 'sh -s' <<'EOF'
 rules() { ucode -e 'print(loadfile("/usr/share/rpcd/ucode/tuning.uc")()["luci.tuning"].status.call().bridger_hw_flows)'; }
@@ -4825,6 +4880,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     fi
     check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
     check "operating modes: SQM that stays on keeps its rates and script" t_tuning_sqm_kept
+    check "operating modes: SQM takes the queue of the WAN and leaves the others" t_tuning_sqm_queue
     check "operating modes: only rules in hardware count as bridger's" t_tuning_bridger_count
 else
     skip "AX3200 defaults" "--official image has no AX3200 defaults"

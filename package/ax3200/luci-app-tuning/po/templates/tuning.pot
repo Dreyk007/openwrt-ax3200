@@ -172,7 +172,16 @@ msgstr ""
 msgid "SQM does not work together with hardware flow offloading."
 msgstr ""
 
+msgid "SQM interface: %s → %s"
+msgstr ""
+
 msgid "SQM needs the sqm-scripts package."
+msgstr ""
+
+msgid "SQM on other interfaces"
+msgstr ""
+
+msgid "SQM queues on the WAN: %d → 1"
 msgstr ""
 
 msgid "SQM rates"

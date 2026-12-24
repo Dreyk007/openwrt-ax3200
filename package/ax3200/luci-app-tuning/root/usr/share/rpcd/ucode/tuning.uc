@@ -52,6 +52,41 @@ function wan_device(c) {
 	return c.get('network', 'wan', 'device') || 'wan';
 }
 
+// The queues of sqm-scripts, one per section. Those of the WAN are on its device, on the parent
+// of that VLAN or on the connection above it (pppoe-wan); the others belong to the user.
+function sqm_queues(c) {
+	const dev = wan_device(c);
+	const parent = replace(dev, /\.[0-9]+$/, '');
+	const list = [];
+
+	c.foreach('sqm', 'queue', (s) => {
+		push(list, {
+			name: s['.name'],
+			interface: s.interface || '',
+			enabled: s.enabled == '1',
+			download: +(s.download || 0),
+			upload: +(s.upload || 0),
+			wan: s.interface in [ dev, parent ] || match(s.interface || '', /^[a-z0-9]+-wan$/) != null
+		});
+	});
+	return list;
+}
+
+// the queue of the WAN: the one in use, else one that is off
+function wan_queue(queues) {
+	const list = filter(queues, (q) => q.wan);
+	return filter(list, (q) => q.enabled)[0] || list[0];
+}
+
+// the example that sqm-scripts installs: nobody's, so SQM on the WAN may take it
+function example_queue(queues) {
+	return filter(queues, (q) => !q.enabled && q.interface == 'eth1' && q.download == 85000 && q.upload == 10000)[0];
+}
+
+function other_interfaces(queues) {
+	return map(filter(queues, (q) => q.enabled && !q.wan), (q) => q.interface);
+}
+
 // WED as configured for the next boot; the driver default is off
 function wed_configured() {
 	const m = match(readfile(MODULES_CONF) || '', /wed_enable=([YNyn01])/);
@@ -84,7 +119,6 @@ function current(c) {
 	const fw = first_section(c, 'firewall', 'defaults');
 	const fo = fw && c.get('firewall', fw, 'flow_offloading') == '1';
 	const hw = fw && c.get('firewall', fw, 'flow_offloading_hw') == '1';
-	const q = first_section(c, 'sqm', 'queue');
 
 	return {
 		offload: fo ? (hw ? 'hardware' : 'software') : 'none',
@@ -92,7 +126,7 @@ function current(c) {
 		bridger: init_enabled('bridger') ? true : false,
 		steering: c.get('network', 'globals', 'packet_steering') || '1',
 		governor: c.get('cpufreq', 'settings', 'governor') || 'schedutil',
-		sqm: (q && c.get('sqm', q, 'enabled') == '1') ? true : false
+		sqm: wan_queue(sqm_queues(c))?.enabled ? true : false
 	};
 }
 
@@ -108,9 +142,9 @@ function match_profile(cur) {
 	return 'custom';
 }
 
-function warnings(s) {
+function warnings(s, queues) {
 	const w = [];
-	if (s.sqm && s.offload == 'hardware')
+	if ((s.sqm || length(other_interfaces(queues))) && s.offload == 'hardware')
 		push(w, 'sqm_hw_offload');
 	if (s.bridger && !s.wed)
 		push(w, 'bridger_without_wed');
@@ -184,7 +218,8 @@ function support() {
 function status() {
 	const c = cursor();
 	const cur = current(c);
-	const q = first_section(c, 'sqm', 'queue');
+	const queues = sqm_queues(c);
+	const q = wan_queue(queues);
 	const wed_running = read_trim(WED_PARAM);
 
 	return {
@@ -192,7 +227,7 @@ function status() {
 		profile: match_profile(cur),
 		saved_profile: c.get('tuning', 'settings', 'profile'),
 		settings: cur,
-		warnings: warnings(cur),
+		warnings: warnings(cur, queues),
 		wed_running: wed_running == 'Y',
 		reboot_required: wed_running != null && (wed_running == 'Y') != cur.wed,
 		bridger_running: sh('pidof bridger') == 0,
@@ -204,9 +239,11 @@ function status() {
 		bridger_hw_flows: bridger_hw_flows(),
 		sqm: {
 			available: readfile('/etc/config/sqm') != null,
-			interface: q ? c.get('sqm', q, 'interface') : null,
-			download: q ? +(c.get('sqm', q, 'download') || 0) : 0,
-			upload: q ? +(c.get('sqm', q, 'upload') || 0) : 0,
+			interface: q?.interface,
+			download: q ? q.download : 0,
+			upload: q ? q.upload : 0,
+			wan_queues: length(filter(queues, (o) => o.wan && o.enabled)),
+			other_interfaces: other_interfaces(queues),
 			saved_download: +(c.get('tuning', 'settings', 'sqm_download') || 0),
 			saved_upload: +(c.get('tuning', 'settings', 'sqm_upload') || 0),
 			wan_device: wan_device(c)
@@ -244,14 +281,15 @@ function apply(args) {
 
 	const c = cursor();
 	const before = current(c);
-	let q = first_section(c, 'sqm', 'queue');
+	const queues = sqm_queues(c);
+	const q = wan_queue(queues);
 
 	// SQM that stays on keeps what the call does not set: the user's qdisc and script and a rate
 	// of 0, with which sqm-scripts does not shape that direction
 	const keep = before.sqm && want.sqm;
 	const rate = function(dir) {
 		const given = args['sqm_' + dir];
-		return +((given > 0) ? given : keep ? c.get('sqm', q, dir) : c.get('tuning', 'settings', 'sqm_' + dir)) || 0;
+		return +((given > 0) ? given : keep ? q[dir] : c.get('tuning', 'settings', 'sqm_' + dir)) || 0;
 	};
 	const dl = rate('download'), ul = rate('upload');
 
@@ -275,23 +313,23 @@ function apply(args) {
 	c.set('cpufreq', 'settings', 'governor', want.governor);
 	c.commit('cpufreq');
 
-	if (want.sqm || q) {
-		if (!q) {
-			q = 'wan';
-			c.set('sqm', q, 'queue');
+	// one queue on the WAN with SQM, none without it; those of other interfaces stay as they are
+	let used = null;
+	if (want.sqm) {
+		used = (q || example_queue(queues))?.name || c.add('sqm', 'queue');
+		c.set('sqm', used, 'enabled', '1');
+		c.set('sqm', used, 'interface', wan_device(c));
+		c.set('sqm', used, 'download', '' + dl);
+		c.set('sqm', used, 'upload', '' + ul);
+		if (!keep) {
+			c.set('sqm', used, 'qdisc', 'cake');
+			c.set('sqm', used, 'script', 'piece_of_cake.qos');
 		}
-		c.set('sqm', q, 'enabled', want.sqm ? '1' : '0');
-		if (want.sqm) {
-			c.set('sqm', q, 'interface', wan_device(c));
-			c.set('sqm', q, 'download', '' + dl);
-			c.set('sqm', q, 'upload', '' + ul);
-			if (!keep) {
-				c.set('sqm', q, 'qdisc', 'cake');
-				c.set('sqm', q, 'script', 'piece_of_cake.qos');
-			}
-		}
-		c.commit('sqm');
 	}
+	for (let o in queues)
+		if (o.wan && o.enabled && o.name != used)
+			c.set('sqm', o.name, 'enabled', '0');
+	c.commit('sqm');
 
 	if (!c.get('tuning', 'settings'))
 		c.set('tuning', 'settings', 'settings');
@@ -314,7 +352,7 @@ function apply(args) {
 	sh('/etc/init.d/firewall reload');
 	sh('/etc/init.d/packet_steering reload');
 	sh('/etc/init.d/cpufreq restart');
-	if (q) {
+	if (want.sqm || length(queues)) {
 		if (want.sqm)
 			sh('/etc/init.d/sqm enable');
 		sh('/etc/init.d/sqm restart');
@@ -325,7 +363,7 @@ function apply(args) {
 		result: 'ok',
 		profile: name,
 		reboot_required: wed_running != null && (wed_running == 'Y') != want.wed,
-		warnings: warnings(want)
+		warnings: warnings(want, queues)
 	};
 }
 
