@@ -121,13 +121,15 @@ function count(text, needle) {
 	return (text != null) ? length(split(text, needle)) - 1 : 0;
 }
 
+// bridger's rules in the PPE: tc marks each with the word in_hw. in_hw_count next to it and the
+// not_in_hw of other filters are different words.
 function bridger_hw_flows() {
 	const p = popen('tc filter show dev eth0 ingress 2>/dev/null');
 	if (!p)
 		return 0;
 	const text = p.read('all');
 	p.close();
-	return count(text, 'in_hw');
+	return length(filter(split(text || '', /[ \t\n]+/), (word) => word == 'in_hw'));
 }
 
 // The governors of the kernel but userspace, which needs a program that sets the clock. A kernel

@@ -777,6 +777,40 @@ exit "$rc"
 EOF
 }
 
+t_tuning_bridger_count() { # nothing is in hardware here, though bridger's BPF program is on eth0
+    r 'sh -s' <<'EOF'
+rules() { ucode -e 'print(loadfile("/usr/share/rpcd/ucode/tuning.uc")()["luci.tuning"].status.call().bridger_hw_flows)'; }
+rc=0
+/etc/init.d/bridger start
+i=0
+until tc filter show dev eth0 ingress | grep -q not_in_hw; do
+    i=$((i + 1))
+    [ "$i" -lt 15 ] || { echo "no filter of bridger on eth0"; rc=1; break; }
+    sleep 1
+done
+[ "$(rules)" = 0 ] || { echo "rules in hardware: $(rules), expected: 0"; rc=1; }
+/etc/init.d/bridger stop
+# tc as with one rule in hardware
+mkdir /tmp/tc.bench
+cat > /tmp/tc.bench/tc <<'EOC'
+#!/bin/sh
+cat <<EOT
+filter protocol all pref 47872 bpf chain 0 handle 0x1 bridger_input:[5] direct-action not_in_hw id 5 name bridger_input jited
+filter protocol all pref 49152 flower chain 0
+filter protocol all pref 49152 flower chain 0 handle 0x1
+  indev eth0
+  skip_sw
+  in_hw in_hw_count 1
+EOT
+EOC
+chmod +x /tmp/tc.bench/tc
+PATH="/tmp/tc.bench:$PATH"
+[ "$(rules)" = 1 ] || { echo "rules in hardware: $(rules), expected: 1"; rc=1; }
+rm -r /tmp/tc.bench
+exit "$rc"
+EOF
+}
+
 t_packet_steering_devices() { r 'test -d /sys/class/net/eth0/queues/rx-0 && test -d /sys/class/net/eth1/queues/rx-0'; }
 t_packet_steering_default() { r 'test "$(uci -q get network.globals.packet_steering)" = 2'; }
 
@@ -4791,6 +4825,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     fi
     check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
     check "operating modes: SQM that stays on keeps its rates and script" t_tuning_sqm_kept
+    check "operating modes: only rules in hardware count as bridger's" t_tuning_bridger_count
 else
     skip "AX3200 defaults" "--official image has no AX3200 defaults"
     skip "router Wi-Fi modules" "--official image has no AX3200 radio packages"
