@@ -223,6 +223,9 @@ msgstr "Роутер перезагружается."
 msgid "The router runs about 2 °C warmer (performance governor)."
 msgstr "Роутер теплее примерно на 2 °C (регулятор performance)."
 
+msgid "The settings were changed on another page. Check the list again."
+msgstr "Настройки изменились на другой странице. Проверьте список ещё раз."
+
 msgid "The settings were not applied: %s"
 msgstr "Настройки не применены: %s"
 

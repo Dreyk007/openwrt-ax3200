@@ -8,6 +8,7 @@
 
 import { readfile, writefile, popen } from 'fs';
 import { cursor } from 'uci';
+import { md5 } from 'digest';
 import { init_enabled } from 'luci.sys';
 
 const MODULES_CONF = '/etc/modules.conf';
@@ -130,6 +131,12 @@ function current(c) {
 	};
 }
 
+// The settings that a mode changes, as a checksum. The page sends back the one of the settings it
+// showed, so that those changed elsewhere meanwhile are not overwritten unseen.
+function state(c) {
+	return md5(sprintf('%J', [ current(c), sqm_queues(c), wan_device(c) ]));
+}
+
 function match_profile(cur) {
 	for (let name in ORDER) {
 		let same = true;
@@ -227,6 +234,7 @@ function status() {
 		profile: match_profile(cur),
 		saved_profile: c.get('tuning', 'settings', 'profile'),
 		settings: cur,
+		state: state(c),
 		warnings: warnings(cur, queues),
 		wed_running: wed_running == 'Y',
 		reboot_required: wed_running != null && (wed_running == 'Y') != cur.wed,
@@ -280,6 +288,9 @@ function apply(args) {
 		return { error: 'invalid profile or settings' };
 
 	const c = cursor();
+	if (args.state && args.state != state(c))
+		return { error: 'the settings were changed meanwhile', changed: true };
+
 	const before = current(c);
 	const queues = sqm_queues(c);
 	const q = wan_queue(queues);
@@ -379,7 +390,7 @@ const methods = {
 		}
 	},
 	apply: {
-		args: { profile: 'profile', settings: {}, sqm_download: 0, sqm_upload: 0 },
+		args: { profile: 'profile', settings: {}, sqm_download: 0, sqm_upload: 0, state: 'state' },
 		call: function(request) {
 			return apply(request.args);
 		}

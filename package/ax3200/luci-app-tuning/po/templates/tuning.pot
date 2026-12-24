@@ -220,6 +220,9 @@ msgstr ""
 msgid "The router runs about 2 °C warmer (performance governor)."
 msgstr ""
 
+msgid "The settings were changed on another page. Check the list again."
+msgstr ""
+
 msgid "The settings were not applied: %s"
 msgstr ""
 

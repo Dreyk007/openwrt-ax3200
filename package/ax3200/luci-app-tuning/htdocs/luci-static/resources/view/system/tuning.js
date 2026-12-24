@@ -10,7 +10,7 @@ const callStatus = rpc.declare({ object: 'luci.tuning', method: 'status' });
 const callApply = rpc.declare({
 	object: 'luci.tuning',
 	method: 'apply',
-	params: [ 'profile', 'settings', 'sqm_download', 'sqm_upload' ]
+	params: [ 'profile', 'settings', 'sqm_download', 'sqm_upload', 'state' ]
 });
 const callReboot = rpc.declare({ object: 'system', method: 'reboot', expect: { result: 0 } });
 
@@ -574,25 +574,38 @@ return view.extend({
 		return callStatus().then(L.bind(function(s) {
 			this.cpu = cpuBusy(this.prevStat, s.cpu_stat);
 			this.prevStat = s.cpu_stat;
-			const before = sqmRatesSet(this.status), rates = sqmRatesSet(s);
-			const changed = !sameSettings(s.settings, this.status.settings) || s.reboot_required != this.status.reboot_required ||
-				String(rates) != String(before);
-			/* a field that was not edited follows a rate set on another page */
-			if (this.dl == before[0])
-				this.dl = rates[0];
-			if (this.ul == before[1])
-				this.ul = rates[1];
-			this.status = s;
-			this.renderReboot();
-			this.renderState();
-			if (changed) {
-				this.renderCards();
-				this.renderChanges();
-			}
+			this.takeStatus(s);
 		}, this));
 	},
 
-	handleApplyClick: function() {
+	/* The status read again: what was not edited here follows the changes made on other pages */
+	takeStatus: function(s) {
+		const old = this.status;
+		const before = sqmRatesSet(old), rates = sqmRatesSet(s);
+		const edited = (this.selected != old.profile || !sameSettings(this.target(), old.settings));
+
+		if (this.dl == before[0])
+			this.dl = rates[0];
+		if (this.ul == before[1])
+			this.ul = rates[1];
+		SETTINGS.forEach(L.bind(function(k) {
+			if (String(this.custom[k]) == String(old.settings[k]))
+				this.custom[k] = s.settings[k];
+		}, this));
+		if (!edited)
+			this.selected = s.profile;
+
+		this.status = s;
+		if (s.state != old.state || s.reboot_required != old.reboot_required) {
+			this.refresh();
+		}
+		else {
+			this.renderReboot();
+			this.renderState();
+		}
+	},
+
+	handleApplyClick: function(ev, note) {
 		const t = this.target();
 		const dl = this.rateText(this.dl, this.status.sqm.download), ul = this.rateText(this.ul, this.status.sqm.upload);
 
@@ -611,7 +624,10 @@ return view.extend({
 		}
 
 		const ch = this.changes();
+		/* of the settings in this list: the page behind the dialog goes on following the router */
+		const state = this.status.state;
 		ui.showModal(_('Apply the mode'), [
+			note ? E('div', { 'class': 'alert-message warning' }, note) : '',
 			ch.length ? E('ul', { 'style': LIST_STYLE }, ch.map(function(c) { return E('li', c); })) : '',
 			...this.conflicts(),
 			E('p', REBOOT_NOTE()),
@@ -620,7 +636,12 @@ return view.extend({
 				E('button', { 'class': 'btn cbi-button cbi-button-action important', 'click': ui.createHandlerFn(this, function() {
 					/* the buttons are at the end of a long page: what happens stays in the dialog */
 					ui.showModal(_('Apply the mode'), [ E('p', { 'class': 'spinning' }, _('Saving the settings…')) ]);
-					return this.doApply().then(L.bind(this.handleReboot, this)).catch(function(err) {
+					return this.doApply(state).then(L.bind(function(applied) {
+						if (applied)
+							return this.handleReboot();
+						ui.hideModal();
+						this.handleApplyClick(null, _('The settings were changed on another page. Check the list again.'));
+					}, this)).catch(function(err) {
 						ui.showModal(_('Apply the mode'), [
 							E('p', { 'class': 'alert-message warning' }, _('The settings were not applied: %s').format(err.message || err)),
 							E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
@@ -631,11 +652,17 @@ return view.extend({
 		]);
 	},
 
-	/* rejects with the reason when the router refuses the settings */
-	doApply: function() {
+	/* Resolves to false when the settings are no longer those of the given state: nothing was
+	 * applied then. Rejects with the reason when the router refuses the settings. */
+	doApply: function(state) {
 		const settings = (this.selected == 'custom') ? this.custom : {};
 
-		return callApply(this.selected, settings, this.dl, this.ul).then(L.bind(function(res) {
+		return callApply(this.selected, settings, this.dl, this.ul, state).then(L.bind(function(res) {
+			if (res && res.changed)
+				return callStatus().then(L.bind(function(s) {
+					this.takeStatus(s);
+					return false;
+				}, this));
 			if (!res || res.error)
 				throw new Error(res ? res.error : '?');
 			return callStatus().then(L.bind(function(s) {
@@ -643,6 +670,7 @@ return view.extend({
 				this.selected = s.profile;
 				this.custom = Object.assign({}, s.settings);
 				this.refresh();
+				return true;
 			}, this));
 		}, this));
 	},

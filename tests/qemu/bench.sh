@@ -832,6 +832,35 @@ exit "$rc"
 EOF
 }
 
+t_tuning_state() { # the page sends the checksum of the settings it showed
+    r 'sh -s' <<'EOF'
+state() { ubus call luci.tuning status | sed -n 's/.*"state": "\([0-9a-f]*\)".*/\1/p'; }
+apply() { # governor, state
+    ubus call luci.tuning apply "{\"profile\":\"custom\",\"settings\":{\"offload\":\"hardware\",\"wed\":true,\"bridger\":false,\"steering\":\"2\",\"governor\":\"$1\",\"sqm\":false},\"sqm_download\":0,\"sqm_upload\":0,\"state\":\"$2\"}"
+}
+settings() { uci show firewall; uci show network; uci show cpufreq; uci show sqm; uci show tuning; }
+q='sqm.@queue[0]'
+rc=0
+cp /etc/config/sqm /etc/config/tuning /tmp/
+shown=$(state)
+[ -n "$shown" ] && [ "$(state)" = "$shown" ] || { echo "no lasting checksum: '$shown', '$(state)'"; rc=1; }
+# another page sets a rate, then one turns off flow offloading
+uci set "$q.download=73000"; uci commit sqm
+rate=$(state)
+uci set 'firewall.@defaults[0].flow_offloading=0'; uci commit firewall
+before=$(settings)
+for old in "$shown" "$rate"; do
+    apply performance "$old" | grep -q '"changed": true' || { echo "applied over newer settings"; rc=1; }
+done
+[ "$(settings)" = "$before" ] || { echo "a refused apply changed the settings"; rc=1; }
+apply performance "$(state)" | grep -q '"result": "ok"' || { echo "refused with the current checksum"; rc=1; }
+[ "$(uci get cpufreq.settings.governor)" = performance ] || { echo "the governor was not set"; rc=1; }
+mv /tmp/sqm /tmp/tuning /etc/config/
+ubus call luci.tuning apply '{"profile":"balanced","settings":{},"sqm_download":0,"sqm_upload":0}' | grep -q '"result": "ok"' || rc=1
+exit "$rc"
+EOF
+}
+
 t_tuning_bridger_count() { # nothing is in hardware here, though bridger's BPF program is on eth0
     r 'sh -s' <<'EOF'
 rules() { ucode -e 'print(loadfile("/usr/share/rpcd/ucode/tuning.uc")()["luci.tuning"].status.call().bridger_hw_flows)'; }
@@ -4881,6 +4910,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
     check "operating modes: SQM that stays on keeps its rates and script" t_tuning_sqm_kept
     check "operating modes: SQM takes the queue of the WAN and leaves the others" t_tuning_sqm_queue
+    check "operating modes: settings changed since the page read them are not overwritten" t_tuning_state
     check "operating modes: only rules in hardware count as bridger's" t_tuning_bridger_count
 else
     skip "AX3200 defaults" "--official image has no AX3200 defaults"
