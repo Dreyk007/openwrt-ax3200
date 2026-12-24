@@ -605,6 +605,8 @@ Bulk traffic does not suffer. Many new UDP flows, as with torrents, multiply the
 | DHCP or PPPoE, no cut, 10 min | no `ifup`, no watchcat line |
 | DHCP, cut for 15 and for 60 min | the first `ifup wan` 3.5–4.5 min after the cut, then one every 240 s (3 and 14 in all), `wan` back in 3 s each time; DHCP renewals kept passing; no restart once the cut ended; no reboot, one watchcat process, free memory steady |
 | PPPoE, cut for 15 and for 45 min | the same rhythm (3 and 10 restarts), pings with `-I pppoe-wan`; each restart made a new session, the traffic came back, and one `pppd` with no stale session was left; no reboot |
+| R18's QEMU image (2026-12-24), no answer since the boot | the first `ifup wan` at an uptime of 480 s without a DHCP lease (the pings fail at once) and of 510 s with one (30 s of ping timeouts): `watchcat.sh` sleeps until the uptime reaches `period`, then counts `period` from there |
+| The same image, a DHCP server that appears 150 s after the boot | `wan` up within 7 s, before watchcat's first check |
 | DHCP → PPPoE without a reboot | watchcat kept pinging through `eth1` and restarted `wan` every 240 s although the session was up, until `/etc/init.d/watchcat restart` (the known limit above) |
 
 **Decision:**
