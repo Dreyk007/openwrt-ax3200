@@ -149,12 +149,20 @@ function sameSettings(a, b) {
 	return SETTINGS.every(function(k) { return String(a[k]) == String(b[k]); });
 }
 
-/* The rates the user set before, in kbit/s. Those of the example configuration that sqm-scripts
- * installs are nobody's: the fields stay empty, so that they are not applied unseen. */
+/* whole kbit/s as Mbit/s, with up to three decimals */
+function mbit(kbit) {
+	return String(kbit / 1000);
+}
+
+/* The rates for the fields, in kbit/s: those of the SQM queue, which the SQM QoS page changes too,
+ * and only without them the ones saved by this page. The rates of the example configuration that
+ * sqm-scripts installs are nobody's: they do not get into the fields while SQM is off, so that
+ * they are not applied unseen. */
 function sqmRatesSet(status) {
 	const s = status.sqm;
-	const dl = s.saved_download || s.download || 0, ul = s.saved_upload || s.upload || 0;
-	return (!status.settings.sqm && dl == 85000 && ul == 10000) ? [ 0, 0 ] : [ dl, ul ];
+	const example = (s.download == 85000 && s.upload == 10000);
+	return (status.settings.sqm || ((s.download || s.upload) && !example))
+		? [ s.download, s.upload ] : [ s.saved_download, s.saved_upload ];
 }
 
 function cpuBusy(prev, cur) {
@@ -203,9 +211,8 @@ return view.extend({
 		this.labels = settingLabels();
 		this.selected = this.status.profile;
 		this.custom = Object.assign({}, this.status.settings);
-		const rates = sqmRatesSet(this.status);
-		this.dl = Math.round(rates[0] / 1000);
-		this.ul = Math.round(rates[1] / 1000);
+		/* the rates in the fields, in whole kbit/s */
+		[ this.dl, this.ul ] = sqmRatesSet(this.status);
 		this.unfolded = {};
 		this.cpu = null;
 		this.prevStat = this.status.cpu_stat;
@@ -248,6 +255,12 @@ return view.extend({
 
 	target: function() {
 		return this.selected == 'custom' ? this.custom : this.profiles[this.selected];
+	},
+
+	/* A rate of the fields as text, empty while one is missing. 0 counts as a rate only where SQM is
+	 * on with it already: that direction is not shaped. */
+	rateText: function(value, active) {
+		return (value > 0 || (value == 0 && active == 0 && this.status.settings.sqm)) ? mbit(value) : '';
 	},
 
 	modeTitle: function(id) {
@@ -298,7 +311,7 @@ return view.extend({
 		const gov = valueText(L1, 'governor', cur.governor) +
 			((s.governor_running && s.governor_running != cur.governor) ? ' (' + _('running: %s').format(s.governor_running) + ')' : '');
 		const sqm = valueText(L1, 'sqm', cur.sqm) +
-			(cur.sqm ? ', ' + _('%s / %s Mbit/s').format(Math.round(s.sqm.download / 1000), Math.round(s.sqm.upload / 1000)) : '');
+			(cur.sqm ? ', ' + _('%s / %s Mbit/s').format(mbit(s.sqm.download), mbit(s.sqm.upload)) : '');
 
 		const table = E('table', { 'class': 'table' }, [
 			row(_('Active mode'), E('strong', this.modeTitle(s.profile))),
@@ -417,9 +430,9 @@ return view.extend({
 			return E('div', { 'style': 'flex:0 1 210px' }, [
 				E('label', { 'for': id, 'style': 'display:block; width:auto; float:none; padding:0; margin:0 0 .2em; text-align:left' }, title),
 				E('input', {
-					'type': 'number', 'min': '1', 'step': '1', 'id': id, 'class': 'cbi-input-text', 'value': value || '',
+					'type': 'number', 'min': '0', 'step': 'any', 'id': id, 'class': 'cbi-input-text', 'value': value,
 					'style': 'width:100%; min-width:0; box-sizing:border-box',
-					'input': function(ev) { cb(+ev.target.value || 0); self.renderChanges(); }
+					'input': function(ev) { cb(Math.round(ev.target.value * 1000) || 0); self.renderChanges(); }
 				})
 			]);
 		};
@@ -431,8 +444,8 @@ return view.extend({
 				E('a', { 'href': 'https://www.waveform.com/tools/bufferbloat', 'target': '_blank', 'rel': 'noreferrer' }, 'waveform.com/tools/bufferbloat'), '.'
 			]),
 			E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.6em 1em' }, [
-				row('tuning-sqm-download', _('Download, Mbit/s'), this.dl, function(v) { self.dl = v; }),
-				row('tuning-sqm-upload', _('Upload, Mbit/s'), this.ul, function(v) { self.ul = v; })
+				row('tuning-sqm-download', _('Download, Mbit/s'), this.rateText(this.dl, this.status.sqm.download), function(v) { self.dl = v; }),
+				row('tuning-sqm-upload', _('Upload, Mbit/s'), this.rateText(this.ul, this.status.sqm.upload), function(v) { self.ul = v; })
 			])
 		]);
 	},
@@ -492,14 +505,14 @@ return view.extend({
 	},
 
 	changes: function() {
-		const cur = this.status.settings, t = this.target(), L1 = this.labels;
+		const cur = this.status.settings, sqm = this.status.sqm, t = this.target(), L1 = this.labels;
 		const out = [];
 		SETTINGS.forEach(function(k) {
 			if (String(cur[k]) != String(t[k]))
 				out.push('%s: %s → %s'.format(L1[k].title, valueText(L1, k, cur[k]), valueText(L1, k, t[k])));
 		});
-		if (t.sqm && (!cur.sqm || this.dl * 1000 != this.status.sqm.download || this.ul * 1000 != this.status.sqm.upload))
-			out.push(_('SQM rates: %s / %s Mbit/s').format(this.dl || '?', this.ul || '?'));
+		if (t.sqm && (!cur.sqm || this.dl != sqm.download || this.ul != sqm.upload))
+			out.push(_('SQM rates: %s / %s Mbit/s').format(this.rateText(this.dl, sqm.download) || '?', this.rateText(this.ul, sqm.upload) || '?'));
 		return out;
 	},
 
@@ -553,7 +566,14 @@ return view.extend({
 		return callStatus().then(L.bind(function(s) {
 			this.cpu = cpuBusy(this.prevStat, s.cpu_stat);
 			this.prevStat = s.cpu_stat;
-			const changed = !sameSettings(s.settings, this.status.settings) || s.reboot_required != this.status.reboot_required;
+			const before = sqmRatesSet(this.status), rates = sqmRatesSet(s);
+			const changed = !sameSettings(s.settings, this.status.settings) || s.reboot_required != this.status.reboot_required ||
+				String(rates) != String(before);
+			/* a field that was not edited follows a rate set on another page */
+			if (this.dl == before[0])
+				this.dl = rates[0];
+			if (this.ul == before[1])
+				this.ul = rates[1];
 			this.status = s;
 			this.renderReboot();
 			this.renderState();
@@ -566,9 +586,10 @@ return view.extend({
 
 	handleApplyClick: function() {
 		const t = this.target();
+		const dl = this.rateText(this.dl, this.status.sqm.download), ul = this.rateText(this.ul, this.status.sqm.upload);
 
-		if (t.sqm && (!(this.dl > 0) || !(this.ul > 0))) {
-			const empty = this.node((this.dl > 0) ? 'tuning-sqm-upload' : 'tuning-sqm-download');
+		if (t.sqm && (!dl || !ul)) {
+			const empty = this.node(dl ? 'tuning-sqm-upload' : 'tuning-sqm-download');
 			if (empty) {
 				empty.scrollIntoView({ block: 'center' });
 				empty.focus({ preventScroll: true });
@@ -606,7 +627,7 @@ return view.extend({
 	doApply: function() {
 		const settings = (this.selected == 'custom') ? this.custom : {};
 
-		return callApply(this.selected, settings, this.dl * 1000, this.ul * 1000).then(L.bind(function(res) {
+		return callApply(this.selected, settings, this.dl, this.ul).then(L.bind(function(res) {
 			if (!res || res.error)
 				throw new Error(res ? res.error : '?');
 			return callStatus().then(L.bind(function(s) {

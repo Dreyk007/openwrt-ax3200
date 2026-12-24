@@ -743,6 +743,39 @@ assert s["profile"] == "custom" and s["settings"]["offload"] == "software", json
     r "ubus call luci.tuning apply '{\"profile\":\"balanced\",\"settings\":{},\"sqm_download\":0,\"sqm_upload\":0}'" >/dev/null || return 1
     r 'ubus call luci.tuning status' | grep -q '"profile": "balanced"'
 }
+t_tuning_sqm_kept() { # SQM that stays on keeps the rates and the script of the SQM QoS page
+    r 'sh -s' <<'EOF'
+q='sqm.@queue[0]'
+apply() { # governor, download and upload in kbit/s
+    ubus call luci.tuning apply "{\"profile\":\"custom\",\"settings\":{\"offload\":\"software\",\"wed\":true,\"bridger\":false,\"steering\":\"2\",\"governor\":\"$1\",\"sqm\":true},\"sqm_download\":$2,\"sqm_upload\":$3}" |
+        grep -q '"result": "ok"'
+}
+queue() { echo "$(uci -q get "$q.enabled") $(uci -q get "$q.download") $(uci -q get "$q.upload") $(uci -q get "$q.script")"; }
+expect() { [ "$(queue)" = "$1" ] && return; echo "SQM queue: $(queue), expected: $1"; rc=1; }
+rc=0
+cp /etc/config/sqm /etc/config/tuning /tmp/
+apply schedutil 90000 15000 || rc=1
+expect '1 90000 15000 piece_of_cake.qos'
+uci -q batch <<EOC
+set $q.download=12500
+set $q.upload=384
+set $q.script=layer_cake.qos
+commit sqm
+EOC
+apply performance 12500 384 || rc=1
+expect '1 12500 384 layer_cake.qos'
+# 0: sqm-scripts does not shape that direction
+uci set "$q.upload=0"
+uci commit sqm
+apply schedutil 12500 0 || rc=1
+expect '1 12500 0 layer_cake.qos'
+apply schedutil 0 0 || rc=1
+expect '1 12500 0 layer_cake.qos'
+mv /tmp/sqm /tmp/tuning /etc/config/
+ubus call luci.tuning apply '{"profile":"balanced","settings":{},"sqm_download":0,"sqm_upload":0}' | grep -q '"result": "ok"' || rc=1
+exit "$rc"
+EOF
+}
 
 t_packet_steering_devices() { r 'test -d /sys/class/net/eth0/queues/rx-0 && test -d /sys/class/net/eth1/queues/rx-0'; }
 t_packet_steering_default() { r 'test "$(uci -q get network.globals.packet_steering)" = 2'; }
@@ -4757,6 +4790,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
         skip "packet steering devices" "armsr exposes no eth0/eth1 RX queue to configure"
     fi
     check "operating modes: a combination of the user's own applies, and Balanced again" t_tuning_custom
+    check "operating modes: SQM that stays on keeps its rates and script" t_tuning_sqm_kept
 else
     skip "AX3200 defaults" "--official image has no AX3200 defaults"
     skip "router Wi-Fi modules" "--official image has no AX3200 radio packages"

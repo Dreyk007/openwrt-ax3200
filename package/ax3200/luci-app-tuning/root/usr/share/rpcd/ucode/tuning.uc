@@ -242,11 +242,18 @@ function apply(args) {
 
 	const c = cursor();
 	const before = current(c);
-	const dl = +(args.sqm_download || c.get('tuning', 'settings', 'sqm_download') || 0);
-	const ul = +(args.sqm_upload || c.get('tuning', 'settings', 'sqm_upload') || 0);
 	let q = first_section(c, 'sqm', 'queue');
 
-	if (want.sqm && (readfile('/etc/config/sqm') == null || dl <= 0 || ul <= 0))
+	// SQM that stays on keeps what the call does not set: the user's qdisc and script and a rate
+	// of 0, with which sqm-scripts does not shape that direction
+	const keep = before.sqm && want.sqm;
+	const rate = function(dir) {
+		const given = args['sqm_' + dir];
+		return +((given > 0) ? given : keep ? c.get('sqm', q, dir) : c.get('tuning', 'settings', 'sqm_' + dir)) || 0;
+	};
+	const dl = rate('download'), ul = rate('upload');
+
+	if (want.sqm && (readfile('/etc/config/sqm') == null || (!keep && (dl <= 0 || ul <= 0))))
 		return { error: 'SQM needs sqm-scripts and the download and upload rates' };
 
 	const fw = first_section(c, 'firewall', 'defaults');
@@ -276,8 +283,10 @@ function apply(args) {
 			c.set('sqm', q, 'interface', wan_device(c));
 			c.set('sqm', q, 'download', '' + dl);
 			c.set('sqm', q, 'upload', '' + ul);
-			c.set('sqm', q, 'qdisc', 'cake');
-			c.set('sqm', q, 'script', 'piece_of_cake.qos');
+			if (!keep) {
+				c.set('sqm', q, 'qdisc', 'cake');
+				c.set('sqm', q, 'script', 'piece_of_cake.qos');
+			}
 		}
 		c.commit('sqm');
 	}
