@@ -566,6 +566,14 @@ package's `htdocs/fwupdate/page.js` or `htdocs/fwupdate/notice.js`, compiles it 
 `require fwupdate.<name>` resolves to the package's own `htdocs/fwupdate/<name>.js`; every
 other `require` goes to `L.require()`.
 
+A page that is open when a new updater package becomes active still runs its old code. So the page
+compares `status.updater.active` with the tag of the package it came from on every poll and, when
+they differ, opens itself again: once per package and browser tab (`fwupdate-page-reloaded` in
+`sessionStorage`), since the built-in page also runs when the page of the package fails to load.
+It waits while a dialog is open, while a check, a download or a restore of packages runs, and while
+the user has changed something on the page and not saved it. The code of the open page decides, so a
+change of these rules works from the release after the one that brings it.
+
 While the restore of the packages waits for the internet, the update page, the Overview and
 every other LuCI page show one yellow warning box with one text (that the router installs the
 packages itself and restarts once, and LuCI is locked meanwhile), the attempts line and the *Try

@@ -13,6 +13,8 @@
 
 const MODULE_CHECKBOX_ID = 'widget.cbid.fwupdate.settings._module';
 const MODULE_SWITCH_ID = 'fwupdate-module-switch';
+/* sessionStorage: the updater package this browser tab has already opened the page again for */
+const RELOADED_KEY = 'fwupdate-page-reloaded';
 
 /* what turning the module off means; while it is off, what is the case now */
 function switchDescription(off) {
@@ -88,6 +90,10 @@ return baseclass.extend({
 				E('div', { 'class': 'cbi-section' }, this.switchRow()),
 				mapNode
 			]);
+			/* settings that were changed here and not saved yet: see openNewerPage() */
+			[ 'widget-change', 'change', 'input' ].forEach(L.bind(function(name) {
+				mapNode.addEventListener(name, L.bind(function() { this.edited = true; }, this));
+			}, this));
 /* BEGIN PACKAGES */
 			this.restoreModal = common.createRestoreModal(L.bind(this.pollStatus, this));
 /* END PACKAGES */
@@ -257,9 +263,36 @@ return baseclass.extend({
 		]);
 	},
 
+	/* An updater package that came in while the page was open brings its own page code: open the
+	 * page again to run it. Only while nothing would be lost: no dialog, check, download or
+	 * restore, nothing changed on the page and not saved. Once per package, as the built-in page also
+	 * runs when the package's own one fails to load. */
+	openNewerPage: function(data) {
+		const active = data.updater && data.updater.active;
+		const dl = data.download, pk = data.packages;
+		if (!active || active == this.__fwtag || data.off || data.checking || this.edited ||
+		    !this.keep || !this.keepPackages ||
+		    (dl && dl.state == 'downloading') ||
+		    (pk && (pk.state == 'pending' || pk.state == 'waiting' || pk.state == 'running')) ||
+		    document.body.classList.contains('modal-overlay-active'))
+			return false;
+		try {
+			if (window.sessionStorage.getItem(RELOADED_KEY) == active)
+				return false;
+			window.sessionStorage.setItem(RELOADED_KEY, active);
+		}
+		catch (e) {
+			return false;
+		}
+		window.location.reload();
+		return true;
+	},
+
 	/* redraw only on a change, so that a button is not replaced under the pointer */
 	pollStatus: function() {
 		return common.callStatus().then(L.bind(function(data) {
+			if (this.openNewerPage(data))
+				return;
 			if (JSON.stringify(data) == JSON.stringify(this.data))
 				return;
 			if (!!data.off != !!this.data.off) {
