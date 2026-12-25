@@ -74,24 +74,32 @@ if [ "$(uci -q get ax3200.defaults.steering)" != "1" ]; then
 	uci -q commit ax3200
 fi
 
-# https-dns-proxy, once per configuration. While its backup of the dnsmasq server list was that of
-# an empty list (a single empty entry), every start backed the list up again, with the proxy
-# addresses and canary domains the service adds itself (fixed by the feed patch). Its stop restores
-# the backup, so these entries stayed in dnsmasq: dead proxy addresses once DoH is off, and the canary
-# domains, which keep iCloud Private Relay and the DoH of Firefox off although force_dns is off.
+# https-dns-proxy, once per configuration, and again after a rollback to a release without the fix (R15),
+# where the backup fills up again. While its backup of the dnsmasq server list was that of an empty list
+# (a single empty entry), every start backed the list up again, with the proxy addresses and canary
+# domains the service adds itself (fixed by the feed patch). Its stop restores the backup, so these
+# entries stayed in dnsmasq: dead proxy addresses once DoH is off, and the canary domains, which keep
+# iCloud Private Relay and the DoH of Firefox off although force_dns is off.
 # Undo the service's changes as its stop does, without its own entries; its next start backs up the
 # clean list. The service is not running yet.
-if [ "$(uci -q get ax3200.defaults.doh_backup)" != "1" ]; then
-	set -f
-	# The proxy addresses as the service derives them: listen_addr, and listen_port or 5053 counting up
-	doh_own='/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/'
-	doh_port=5053
-	for s in $(uci -q show https-dns-proxy | sed -n 's/^https-dns-proxy\.\([^.=]*\)=https-dns-proxy$/\1/p'); do
-		a="$(uci -q get "https-dns-proxy.$s.listen_addr" || uci -q get https-dns-proxy.config.listen_addr || echo 127.0.0.1)"
-		case "$a" in 0.0.0.0|::ffff:0.0.0.0) a=127.0.0.1 ;; ::) a=::1 ;; esac
-		doh_own="$doh_own $a#$(uci -q get "https-dns-proxy.$s.listen_port" || echo "$doh_port")"
-		doh_port=$((doh_port + 1))
+set -f
+# The proxy addresses as the service derives them: listen_addr, and listen_port or 5053 counting up
+doh_own=
+doh_port=5053
+for s in $(uci -q show https-dns-proxy | sed -n 's/^https-dns-proxy\.\([^.=]*\)=https-dns-proxy$/\1/p'); do
+	a="$(uci -q get "https-dns-proxy.$s.listen_addr" || uci -q get https-dns-proxy.config.listen_addr || echo 127.0.0.1)"
+	case "$a" in 0.0.0.0|::ffff:0.0.0.0) a=127.0.0.1 ;; ::) a=::1 ;; esac
+	doh_own="$doh_own $a#$(uci -q get "https-dns-proxy.$s.listen_port" || echo "$doh_port")"
+	doh_port=$((doh_port + 1))
+done
+doh_clean="$(uci -q get ax3200.defaults.doh_backup)"
+for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
+	for e in $(uci -q get "dhcp.$s.doh_backup_server"); do
+		case "$doh_own " in *" $e "*) doh_clean= ;; esac
 	done
+done
+if [ "$doh_clean" != "1" ]; then
+	doh_own="$doh_own /mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/"
 	for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
 		own="$doh_own $(uci -q get "dhcp.$s.doh_server")"
 		servers="$(uci -q get "dhcp.$s.server")"
@@ -115,13 +123,13 @@ if [ "$(uci -q get ax3200.defaults.doh_backup)" != "1" ]; then
 			uci add_list "dhcp.$s.server=$e"
 		done
 	done
-	set +f
 	uci -q commit dhcp
 	touch /etc/config/ax3200
 	uci set ax3200.defaults='defaults'
 	uci set ax3200.defaults.doh_backup='1'
 	uci -q commit ax3200
 fi
+set +f
 
 doh_provider_instance_options() {
 	uci -q show "https-dns-proxy.$1" | sed -n 's/^https-dns-proxy\.[^.]*\.\([^=]*\)=.*/\1/p' | sort

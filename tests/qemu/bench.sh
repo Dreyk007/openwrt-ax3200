@@ -4125,6 +4125,14 @@ rb_target_round() { # <r17|r16>: rollback, target restore, target page back to $
     r 'for c in network system watchcat https-dns-proxy ax3200; do uci export "$c"; done' > "$W/rb-uci-back-$t.txt" || return 1
     cmp -s "$W/rb-uci-before-$t.txt" "$W/rb-uci-back-$t.txt" ||
         { echo "the settings changed across the round trip to $t"; diff -u "$W/rb-uci-before-$t.txt" "$W/rb-uci-back-$t.txt" | head -n 20; return 1; }
+    # R15's https-dns-proxy backs up its own addresses, which stay in dnsmasq once DoH is turned off. The
+    # address of an instance that the update group deleted is not looked at: the service leaves it behind
+    out="$(r 'b=" $(uci -q get dhcp.@dnsmasq[0].doh_backup_server) "
+        for p in $(uci -q show https-dns-proxy | sed -n "s/.*\.listen_port=.\([0-9]*\).*/\1/p"); do
+            case "$b" in *" 127.0.0.1#$p "*) printf "%s " "$p" ;; esac
+        done')" || return 1
+    [ -z "$out" ] ||
+        { echo "the backup of dnsmasq's servers holds the DoH proxies on the ports ${out}after the round trip to $t"; return 1; }
 }
 
 rb_release_tweak() { # <reset|restore> [release.json]: change the upgrade method of the r17 entry
