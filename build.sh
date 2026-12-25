@@ -220,6 +220,14 @@ if [ "$APPLIED_OPTIMIZATION" != "$PROGRAM_OPTIMIZATION" ]; then
     error "The seed's program optimization did not apply: expected '$PROGRAM_OPTIMIZATION', got '$APPLIED_OPTIMIZATION'."
     exit 1
 fi
+# defconfig drops an option without a word when its package is gone or lost a dependency. The twin
+# replaces the target and leaves out ALL_KMODS (above).
+SEED_EXCEPT=""
+[ "$QEMU" = 1 ] && SEED_EXCEPT='CONFIG_(TARGET_mediatek.*|ALL_KMODS)'
+if ! python3 .github/scripts/check-config.py seed "$CONFIG_SEED" .config --except "$SEED_EXCEPT"; then
+    error "The configuration does not hold everything that $CONFIG_SEED asks for."
+    exit 1
+fi
 success "Configuration applied successfully."
 
 # 4. Synchronize kernel vermagic with official OpenWrt repository.

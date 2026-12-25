@@ -147,6 +147,26 @@ jobs:
           CCACHE_MAXSIZE: 5G
         run: ./build.sh --install-deps --ccache 2>&1 | tee build.log
 
+      # The image names the official vermagic, so official kernel modules install on it. They only
+      # work while the kernel configurations match.
+      - name: Compare the kernel configuration with the official build
+        env:
+          VER: ${{ steps.tag.outputs.ver }}
+        run: |
+          url="https://downloads.openwrt.org/releases/$VER/targets/mediatek/mt7622"
+          sdk=$(curl -fsS --retry 5 "$url/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.zst' | head -1) || true
+          mkdir -p "$RUNNER_TEMP/sdk"
+          if [ -z "$sdk" ] || ! curl -fsS --retry 5 -o "$RUNNER_TEMP/sdk.tar.zst" "$url/$sdk" ||
+             ! tar --zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C "$RUNNER_TEMP/sdk" \
+               --wildcards '*/linux-mediatek_mt7622/linux-*/.config'; then
+            echo "::warning::The official SDK of $VER could not be read; the kernel configuration is not compared"
+            exit 0
+          fi
+          rm -f "$RUNNER_TEMP/sdk.tar.zst"
+          python3 .github/scripts/check-config.py kernel \
+            "$RUNNER_TEMP"/sdk/*/build_dir/target-*/linux-mediatek_mt7622/linux-[0-9]*/.config \
+            build_dir/target-*/linux-mediatek_mt7622/linux-[0-9]*/.config
+
       - name: Upload build log
         if: failure()
         uses: actions/upload-artifact@v7
