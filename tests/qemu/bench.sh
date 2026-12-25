@@ -1335,6 +1335,68 @@ uci set wireless.radio0.channel=6
 uci set wireless.radio0.country=US
 EOS
 }
+wifi_channel_fallback() { # a forbidden channel and width, then PA as before
+    r 'sh -s' <<'EOS'
+set -u
+fail=0
+W=/tmp/wifi-fallback-check
+rm -rf "$W"; mkdir -p "$W"
+fail() { echo "FAIL: $*"; fail=1; }
+wait_ap() {
+	local n=0
+	while [ "$n" -lt "$2" ]; do
+		iw dev phy1-ap0 info 2>/dev/null | grep -Eq "$1" && return 0
+		sleep 1; n=$((n + 1))
+	done
+	return 1
+}
+[ "$(uci -q get wireless.radio1.noscan)" = 1 ] || fail "radio1 noscan is not 1"
+cp /var/run/hostapd-phy1.conf "$W/pa-before.conf" 2>/dev/null || true
+pa_sum=$(sha256sum /var/run/hostapd-phy1.conf 2>/dev/null | cut -d' ' -f1)
+[ -n "$pa_sum" ] || fail "no hostapd-phy1.conf before the check"
+
+uci set wireless.radio0.country=BO
+uci set wireless.radio1.country=BO
+uci commit wireless
+logger -t wifi-fallback "BEGIN:BO"
+(wifi reload >/tmp/wifi-fallback-bo.log 2>&1 </dev/null &)
+if wait_ap 'channel (149|153|157|161) \(.*width: 80 MHz' 90; then :; else
+	fail "BO did not start on an allowed 80 MHz channel: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+fi
+[ "$(uci -q get wireless.radio1.channel)" = 36 ] || fail "BO changed the configured channel"
+[ "$(uci -q get wireless.radio1.htmode)" = HE80 ] || fail "BO changed the configured width"
+grep -q '^channel=0$' /var/run/hostapd-phy1.conf || fail "BO hostapd config has no channel=0"
+logread | awk '/BEGIN:BO/{p=1} p' | grep -q 'wifi-scripts: Country BO: channel 36 (HE80) is not allowed, using auto (HE80)' || fail "no BO fallback log line"
+cp /var/run/hostapd-phy1.conf "$W/bo.conf" 2>/dev/null || true
+
+uci set wireless.radio0.country=SV
+uci set wireless.radio1.country=SV
+uci commit wireless
+logger -t wifi-fallback "BEGIN:SV"
+(wifi reload >/tmp/wifi-fallback-sv.log 2>&1 </dev/null &)
+if wait_ap 'channel 36 \(5180 MHz\), width: 20 MHz' 60; then :; else
+	fail "SV did not start on 36 at 20 MHz: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+fi
+[ "$(uci -q get wireless.radio1.channel)" = 36 ] || fail "SV changed the configured channel"
+[ "$(uci -q get wireless.radio1.htmode)" = HE80 ] || fail "SV changed the configured width"
+grep -q '^channel=36$' /var/run/hostapd-phy1.conf || fail "SV hostapd config has no channel=36"
+logread | awk '/BEGIN:SV/{p=1} p' | grep -q 'wifi-scripts: Country SV: channel 36 (HE80) is not allowed, using 36 (HE20)' || fail "no SV fallback log line"
+cp /var/run/hostapd-phy1.conf "$W/sv.conf" 2>/dev/null || true
+
+uci set wireless.radio0.country=PA
+uci set wireless.radio1.country=PA
+uci commit wireless
+logger -t wifi-fallback "BEGIN:PA"
+(wifi reload >/tmp/wifi-fallback-pa.log 2>&1 </dev/null &)
+if wait_ap 'channel 36 \(5180 MHz\), width: 80 MHz' 60; then :; else
+	fail "PA did not return to 36 at 80 MHz: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+fi
+[ "$(sha256sum /var/run/hostapd-phy1.conf 2>/dev/null | cut -d' ' -f1)" = "$pa_sum" ] || fail "PA hostapd config differs from before the check"
+logread | awk '/BEGIN:PA/{p=1} p' | grep -q 'wifi-scripts: Country PA:' && fail "PA logged a channel fallback"
+exit "$fail"
+EOS
+}
+
 wifi_kept_archive() {
     wifi_kept_unchanged archive archive <<'EOS'
 uci set wireless.default_radio0.ssid=OpenWrt
@@ -1389,6 +1451,7 @@ test_wifi_group() {
     r 'logread | grep -E "hostapd|netifd: radio[01]" | tail -n 80' | while IFS= read -r line; do
         result "INFO  hostapd: $line"
     done
+    check "a country that forbids channel 36 starts on an allowed channel (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration" wifi_channel_fallback
     group_done Wi-Fi
 }
 

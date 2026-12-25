@@ -740,3 +740,48 @@ afterwards.
 until the proxies run instead of going to the ISP, the same as after a power cut. A disabled
 service is still stopped and restored, so a reboot never leaves dnsmasq pointing at proxies that do
 not run.
+
+## 19. Channel and width fallback when the country forbids the setting
+
+**Symptom.** hostapd does not start a radio on a fixed channel or width that the country
+forbids; LuCI can save a new country with a channel from the old list.
+
+**The code.** `channel_fallback()` in `hostapd.uc` checks the channel and width against the
+radio's channel list (`freq_ranges` for a multi-radio wiphy) before the configuration is
+generated. A forbidden channel starts at `auto`; a forbidden width narrows to the next allowed
+width, or `auto` at that width. UCI is not written; one log line gives the country and the old
+and new setting; 6/60 GHz and `acs_exclude_dfs` are untouched; radios that follow a station or
+mesh are skipped (`data.channel_follow` on main, `data.ap_start_disabled` on 25.12); a
+`channels` list with an allowed channel is kept, one without is left out.
+
+**Country data.** wireless-regdb 2026.09.03, 181 countries: 36 at 80 MHz forbidden in 12
+(BD BO BZ CF CU GU KP NG PK SV WS YE), 36 at 20 MHz in 7 (BD BO BZ CU NG PK YE), 100 at
+80 MHz in 29, 149 at 80 MHz in 49, channel 13 in 15 (US among them).
+
+**Tests with `mac80211_hwsim`** (main x86-64 snapshot r39734, kernel 6.18.68). 37 settings, each
+started with the stock and the new file: 10 give identical configurations, all those where stock
+starts on the configured channel at the configured width. 4 start at 20 MHz with both files (GU, KP
+and SV without `noscan`, where hostapd narrows the channel itself). 21 start only with the new file.
+2 start with neither: YE, which allows no 5 GHz channel, and an AP next to a station. The choice was
+also compared with `db.txt` for 181 countries, 45,612 settings: 1,131 differ, all because hwsim has no
+channel 144, `regulatory.db` leaves out the NO-INDOOR rules, or channel 14 is no 20 MHz step from
+channels 10 to 12.
+
+**Tests on the router** (MT7622 at 2.4 GHz, MT7915 at 5 GHz with `noscan 1`; this build without and
+with the change):
+
+| Country | Setting | Without | With |
+|---|---|---|---|
+| BO | 36 `HE80` | down | 149, 80 MHz (five starts, three of them boots) |
+| US | 13 `HT20` | down | 6, 20 MHz |
+| SV | 36 `HE80` | not run | 36, 20 MHz |
+| SV | 100 `HE160` | not run | 40, 20 MHz |
+| JP | 149 `HE80` | not run | 36, 80 MHz |
+| UA | 36 `HE80` | not run | 36, 80 MHz |
+| PA | 100 `HE160`, 1 `HT20` | as configured | as configured, identical configurations |
+
+With BO saved, the 5 GHz AP was up about 19 s after the start of the kernel, and the first attempt
+already used the channel flags of the country. WED, the PPE and the clients worked as before.
+
+**Decision:** always on, without an option. It acts only where the radio would stay down or where
+hostapd would narrow the channel to 20 MHz by itself.
