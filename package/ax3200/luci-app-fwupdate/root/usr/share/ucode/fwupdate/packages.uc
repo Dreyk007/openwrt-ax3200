@@ -443,7 +443,7 @@ function restore_once(early) {
 	restore_extra(KEYS, '/etc/apk/keys', l.keys);
 	restore_extra(REPOS, REPOS_DIR, l.repos);
 
-	const u = run('apk update --timeout 20');
+	const u = run('apk --wait 120 update --timeout 20');
 	st.phase = null;
 	if (!match(u[1], /OK: [1-9][0-9]* distinct packages available/)) {
 		log('no connection to the package repositories, trying again later');
