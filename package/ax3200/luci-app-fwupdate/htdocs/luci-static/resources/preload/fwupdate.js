@@ -23,10 +23,12 @@ function pagePath() {
 	return (L.env.dispatchpath || []).join('/');
 }
 
-/* the update page and the Overview draw the warning and the modal themselves */
+/* the update page (admin/system/fwupdate, or admin/<id>/fwupdate when the build has its own
+ * menu) and the Overview draw the warning and the modal themselves */
 function ownPage() {
 	const path = pagePath();
-	return path == 'admin/ax3200/fwupdate' || path == 'admin/system/fwupdate' ||
+	const parts = path.split('/');
+	return (parts.length == 3 && parts[0] == 'admin' && parts[2] == 'fwupdate') ||
 		path == 'admin/status/overview' || path == 'admin/status';
 }
 

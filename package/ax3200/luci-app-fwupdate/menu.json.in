@@ -1,0 +1,30 @@
+{
+	"admin/@ID@": {
+		"title": "@MENU@",
+		"order": 30,
+		"action": {
+			"type": "firstchild",
+			"recurse": true
+		}
+	},
+	"admin/@ID@/fwupdate": {
+		"title": "Build updates",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "system/fwupdate"
+		},
+		"depends": {
+			"acl": [ "luci-app-fwupdate" ]
+		}
+	},
+	"admin/system/fwupdate": {
+		"action": {
+			"type": "alias",
+			"path": "admin/@ID@/fwupdate"
+		},
+		"depends": {
+			"acl": [ "luci-app-fwupdate" ]
+		}
+	}
+}

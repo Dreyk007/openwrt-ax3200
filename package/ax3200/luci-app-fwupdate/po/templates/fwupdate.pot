@@ -13,13 +13,13 @@ msgstr ""
 msgid "A check, a download or the installation of your packages is running. Try again when it has finished."
 msgstr ""
 
+msgid "A check or a download is running. Try again when it has finished."
+msgstr ""
+
 msgid "A new release of the %s build is available: %s."
 msgstr ""
 
 msgid "A new release of this build is available: %s."
-msgstr ""
-
-msgid "AX3200 / Redmi AX6S"
 msgstr ""
 
 msgid "After every start of the router and then at the interval below. Nothing is installed without you."
@@ -377,6 +377,9 @@ msgid "The update could not be started. Try again."
 msgstr ""
 
 msgid "There is not enough free memory for the update."
+msgstr ""
+
+msgid "There is not enough free memory for the update: %s MB available, %s MB needed. Restart the router and try again; if that does not help, install the update by hand in System → Backup / Flash Firmware."
 msgstr ""
 
 msgid "This firmware cannot keep the current settings."

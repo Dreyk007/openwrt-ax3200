@@ -7,8 +7,9 @@
 'use strict';
 
 import { readfile, writefile, unlink, rename, stat, mkdir, access } from 'fs';
-import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON, RESTORE as RESTORE_FILE, STALE } from 'fwupdate.common';
-import { installed, github, tag_key, later, features } from 'fwupdate.build';
+import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, room_for, DIR, STATUS, DOWNLOAD, IMAGE, PART, RELEASE_JSON, RESTORE as RESTORE_FILE, STALE } from 'fwupdate.common';
+import { installed, github, tag_key, later, features, rollback_min as image_rollback_min } from 'fwupdate.build';
+import { rollback_min as builtin_rollback_min } from 'fwupdate.defaults';
 import { fetch, detail } from 'fwupdate.fetch';
 import { is_off } from 'fwupdate.onoff';
 
@@ -16,10 +17,7 @@ const PIDFILE = DIR + '/rollback.pid';
 const TARGET_RELEASE = DIR + '/rollback.release.json';
 const CANCEL = DIR + '/rollback.cancel';
 const PACKAGES = '/usr/libexec/fwupdate-packages';
-const SPARE_KB = 16384;
 const DOWNLOAD_TIME = 840;
-// the lowest target when release.json has no rollback_min (R17 and older)
-const DEFAULT_MIN = 'v25.12.6-ax3200-r15';
 
 function method_of(r) {
 	if (r.upgrade == null)
@@ -27,10 +25,11 @@ function method_of(r) {
 	return (r.upgrade in { auto: 1, reset: 1, manual: 1 }) ? r.upgrade : 'manual';
 }
 
-// the lowest tag key rollback may offer: release.json's rollback_min (a full tag) or, when the
-// file has no valid one, DEFAULT_MIN
+// The lowest tag key rollback may offer: release.json's rollback_min (a full tag), else the
+// build's (build.json, CONFIG_FWUPDATE_ROLLBACK_MIN), else the value the updater code was built
+// with (fwupdate.defaults, for an image whose build.json predates the option). null: none.
 function min_key(rel) {
-	return tag_key(rel.rollback_min) || tag_key(DEFAULT_MIN);
+	return tag_key(rel.rollback_min) || tag_key(image_rollback_min) || tag_key(builtin_rollback_min);
 }
 
 // settings may be kept across the releases strictly newer than the target up to the installed
@@ -50,6 +49,8 @@ export function rollback_info(rel, inst) {
 	if (!ikey || type(rel) != 'object' || type(rel.releases) != 'array')
 		return { releases: [] };
 	const low = min_key(rel);
+	if (!low)
+		return { releases: [] };
 	const entries = filter(rel.releases, (r) => type(r) == 'object' && tag_key(r.tag));
 	const out = [];
 	for (let r in entries) {
@@ -108,12 +109,6 @@ function valid_target(rel, tag, prefix) {
 		type(img.url) == 'string' && index(img.url, prefix) == 0 &&
 		type(img.sha256) == 'string' && match(img.sha256, /^[0-9a-f]{64}$/) &&
 		type(img.size) == 'int' && img.size > 0;
-}
-
-function free_kb(dir) {
-	const r = run('df -k ' + q(dir));
-	const m = match(r[1], /\n[^ ]+ +[0-9]+ +[0-9]+ +([0-9]+)/);
-	return m ? +m[1] : 0;
 }
 
 function reading() {
@@ -190,7 +185,7 @@ export function rollback_download(tag) {
 
 	unlink(IMAGE);
 	unlink(PART);
-	if (free_kb(DIR) < img.size / 1024 + SPARE_KB)
+	if (!room_for(dl, img.size, features.memcheck))
 		return fail('space');
 	dl.state = 'downloading';
 	write_json(DOWNLOAD, dl);

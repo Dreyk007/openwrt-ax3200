@@ -16,6 +16,7 @@ function pending(d) {
 	return st;
 }
 
+/* BEGIN PACKAGES */
 /*
  * The restore of the user's packages after an update while it runs, waits or restarts the
  * router, and when it did not install everything, until the user closes that; null otherwise.
@@ -82,6 +83,7 @@ function packagesContent(pk) {
 		active ? E('p', {}, E('strong', _('After installing your packages the router restarts once.'))) : ''
 	];
 }
+/* END PACKAGES */
 
 /*
  * The notice is a LuCI notification at the top of the Overview page. The Footstrap theme
@@ -118,15 +120,21 @@ function changes(st) {
 }
 
 function content(st, pk, name) {
-	const waiting = pk && pk.state == 'waiting';
-	const packages = waiting
+	let waiting = false;
+	let packages = '';
+/* BEGIN PACKAGES */
+	waiting = !!(pk && pk.state == 'waiting');
+	packages = waiting
 		? E('div', {}, [
 			E('p', {}, E('strong', _('Your packages'))),
 			...common.waitingParts(pk, refresh)
 		])
 		: (pk ? E('div', {}, incomplete(pk) ? incompleteContent(pk) : packagesContent(pk)) : '');
+/* END PACKAGES */
 	return [
+/* BEGIN PACKAGES */
 		packages,
+/* END PACKAGES */
 		st ? E('p', {}, E('strong', name
 			? _('A new release of the %s build is available: %s.').format(name, st.latest.tag)
 			: _('A new release of this build is available: %s.').format(st.latest.tag))) : '',
@@ -152,10 +160,11 @@ function keyOf(st, pk) {
 
 function update() {
 	let st = last, pk = lastPackages;
-
+	let warning = false;
+/* BEGIN PACKAGES */
 	/* packages that are missing or wait for the internet come first and alone; a new release is
 	 * told about once that is closed */
-	let warning = !!(pk && (pk.state == 'waiting' || incomplete(pk)));
+	warning = !!(pk && (pk.state == 'waiting' || incomplete(pk)));
 	if (warning && closedKeys[keyOf(null, pk)]) {
 		pk = null;
 		warning = false;
@@ -163,6 +172,7 @@ function update() {
 	else if (warning) {
 		st = null;
 	}
+/* END PACKAGES */
 
 	const key = keyOf(st, pk);
 
@@ -190,8 +200,10 @@ function update() {
 			close.addEventListener('click', function() {
 				closedKeys[noticeKey] = true;
 				/* for good, on every page load and in every browser */
+/* BEGIN PACKAGES */
 				if (incomplete(lastPackages))
 					L.resolveDefault(common.callPackagesClose(), null);
+/* END PACKAGES */
 			});
 	}
 	noticeKey = key;
@@ -200,13 +212,17 @@ function update() {
 /* blocks the page while the packages come back after an update, as on the update page; a
  * failed status leaves the modal as it was */
 function show(d) {
+/* BEGIN PACKAGES */
 	if (d) {
 		if (!restoreModal)
 			restoreModal = common.createRestoreModal(refresh);
 		restoreModal.update(d);
 	}
+/* END PACKAGES */
 	last = pending(d);
+/* BEGIN PACKAGES */
 	lastPackages = packagesNotice(d);
+/* END PACKAGES */
 	lastBuild = (d && d.build && d.build.name) || '';
 	const path = onOverview() ? 'overview' : '';
 	if (path != waitingPath) {

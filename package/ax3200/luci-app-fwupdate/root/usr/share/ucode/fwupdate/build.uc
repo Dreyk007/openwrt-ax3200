@@ -17,14 +17,16 @@ const value = (() => {
 
 export const build = value;
 export const name = value.name || '';
-// written only by ax3200-update.sh for an image older than the modular updater, whose release
-// file may name no repository; a build names it in the release file
+// written only by the update script of a build for an image older than the modular updater,
+// whose release file may name no repository; a build names it in the release file
 export const repo = value.repo || '';
 export const id = value.id || '';
 export const protected_packages = (type(value.protected) == 'array') ? value.protected : [];
 export const features = (type(value.features) == 'object') ? value.features : {};
 export const api = (type(value.api) == 'int') ? value.api : 1;
 export const support = (type(value.support) == 'string') ? value.support : '';
+// the lowest release rollback offers when release.json names none (CONFIG_FWUPDATE_ROLLBACK_MIN)
+export const rollback_min = (type(value.rollback_min) == 'string') ? value.rollback_min : '';
 export const RELEASE = '/etc/' + id + '_release';
 
 // vX.Y.Z-<id>-rN, the groups tag_key() numbers: the three version parts, then N

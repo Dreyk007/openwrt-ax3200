@@ -8,25 +8,18 @@
 'use strict';
 
 import { writefile, unlink, rename, stat, mkdir, access } from 'fs';
-import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, DIR, STATUS, DOWNLOAD, IMAGE, PART, STALE } from 'fwupdate.common';
+import { q, log, run, parse_json, read_json, write_json, start_job, stop_job, room_for, DIR, STATUS, DOWNLOAD, IMAGE, PART, STALE } from 'fwupdate.common';
 import { check } from 'fwupdate.release';
 import { fetch, detail } from 'fwupdate.fetch';
 import { is_off } from 'fwupdate.onoff';
+import { features } from 'fwupdate.build';
 
-// free space needed in /tmp besides the image: sysupgrade also keeps the settings backup there
-const SPARE_KB = 16384;
 // The rpcd plugin (fwupdate.uc) takes a download for a stopped one once its dl.started is STALE
 // (900 s) old. Leave 60 s for sha256sum, validate_firmware_image and sysupgrade -T.
 const DOWNLOAD_TIME = 840;
 // the pid of a download the page started, and the mark of a cancel that came before the pid
 const PIDFILE = DIR + '/download.pid';
 const CANCEL = DIR + '/download.cancel';
-
-function free_kb(dir) {
-	const r = run('df -k ' + q(dir));
-	const m = match(r[1], /\n[^ ]+ +[0-9]+ +[0-9]+ +([0-9]+)/);
-	return m ? +m[1] : 0;
-}
 
 export function download() {
 	const st = read_json(STATUS);
@@ -63,7 +56,7 @@ export function download() {
 
 	// Install what the page showed: when another release is the latest now, or the same release
 	// with another upgrade method, the new status shows it and the download waits for another
-	// click (ax3200-update.sh only installs keeping the settings, so it must not go on when a
+	// click (an update script that only installs keeping the settings must not go on when a
 	// release turned "reset"). The same release may come with another image, so its new status
 	// counts.
 	if (check('release.dl') != 0) {
@@ -109,7 +102,7 @@ export function download() {
 	if (access(CANCEL))
 		return fail('cancelled');
 
-	if (free_kb(DIR) < img.size / 1024 + SPARE_KB)
+	if (!room_for(dl, img.size, features.memcheck))
 		return fail('space');
 
 	dl.state = 'downloading';

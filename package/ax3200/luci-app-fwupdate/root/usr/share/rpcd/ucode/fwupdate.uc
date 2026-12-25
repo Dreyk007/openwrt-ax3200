@@ -1,6 +1,6 @@
 #!/usr/bin/env ucode
-// Firmware update check of this build: the LuCI page AX3200 / Redmi AX6S -> Build updates and
-// the notice on the Overview page. The check and the download run in the background
+// Firmware update check of this build: the LuCI update page (*Build updates*) and the notice
+// on the Overview page. The check and the download run in the background
 // (/usr/libexec/fwupdate); the page polls status. With "Keep my packages" the user's packages
 // are kept across an update by /usr/libexec/fwupdate-packages.
 

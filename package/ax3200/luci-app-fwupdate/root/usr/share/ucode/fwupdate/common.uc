@@ -18,6 +18,12 @@ export const RELEASE_JSON = DIR + '/release.json';
 // before it is taken for dead
 export const CHECKING = DIR + '/checking';
 export const STALE = 900;
+// free room for the image in /tmp: df's free space plus DF_SPARE_KB (sysupgrade also keeps the
+// settings backup there); with the build's "memcheck" feature, MemAvailable for the image plus
+// MEM_SPARE_KB, waiting up to DROP_WAIT s for what the dropped page cache frees (room_for)
+const DF_SPARE_KB = 16384;
+const MEM_SPARE_KB = 6144;
+const DROP_WAIT = 60;
 
 // Kept by sysupgrade (/lib/upgrade/keep.d/luci-app-fwupdate) and part of every settings backup
 export const ETC = '/etc/fwupdate';
@@ -97,4 +103,60 @@ export function write_json(file, data) {
 	const tmp = file + '.tmp.' + own_pid();
 	writefile(tmp, sprintf('%J', data));
 	rename(tmp, file);
+};
+
+// a value of /proc/meminfo in KiB
+function meminfo_kb(key) {
+	const m = match(readfile('/proc/meminfo') || '', regexp('(^|\n)' + key + ':[ \t]*([0-9]+) kB'));
+	return m ? +m[2] : 0;
+};
+
+function file_cache_kb() {
+	return meminfo_kb('Active\\(file\\)') + meminfo_kb('Inactive\\(file\\)');
+};
+
+function free_kb(dir) {
+	const r = run('df -k ' + q(dir));
+	const m = match(r[1], /\n[^ ]+ +[0-9]+ +[0-9]+ +([0-9]+)/);
+	return m ? +m[1] : 0;
+};
+
+// MemAvailable leaves out up to half of the file cache (up to the low watermark, about 10 MB
+// with min_free_kbytes 8192), although clean cache is freed as soon as the download needs the
+// memory: with much cached, the test would refuse an image that fits. So the clean page cache
+// is dropped first, as sysupgrade does before it writes the flash. 1 drops the page cache only:
+// the reclaimable slab (dentries, inodes) is small here, and every path lookup would read it in
+// again. The freed pages go to the kernel's per-CPU lists first, which MemAvailable does not
+// count, and reach it over about a minute (on the router, half of 6 MB in 20 s); allocations take
+// them at once, so only the count lags.
+//
+// The build's "memcheck" feature turns this test on for routers with little RAM: /tmp is a
+// tmpfs there and df shows room when the memory is already short. It
+// fills dl.mem (needed, available, before_drop, waited) and keeps the download shown as
+// downloading while it waits, inside DOWNLOAD_TIME (counted from dl.started). Without the
+// feature the free space of df counts, as before. One implementation for updates and rollbacks.
+export function room_for(dl, size, memcheck) {
+	if (!memcheck)
+		return free_kb(DIR) >= size / 1024 + DF_SPARE_KB;
+	dl.mem = { needed: int(size / 1024) + MEM_SPARE_KB, before_drop: meminfo_kb('MemAvailable') };
+	const state = dl.state || 'error';
+	dl.state = 'downloading';
+	write_json(DOWNLOAD, dl);
+	const cache = file_cache_kb();
+	system('sync');
+	if (writefile('/proc/sys/vm/drop_caches', '1') != null) {
+		const freed = cache - file_cache_kb();
+		dl.mem.waited = 0;
+		while (meminfo_kb('MemAvailable') < dl.mem.needed && dl.mem.before_drop + freed >= dl.mem.needed &&
+		       dl.mem.waited < DROP_WAIT) {
+			sleep(2000);
+			dl.mem.waited += 2;
+		}
+	}
+	else
+		delete dl.mem.before_drop;
+	dl.mem.available = meminfo_kb('MemAvailable');
+	write_json(DOWNLOAD, dl);
+	dl.state = state;
+	return dl.mem.available >= dl.mem.needed;
 };

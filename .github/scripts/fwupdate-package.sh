@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build, sign and verify the updater package of a release, or report why it cannot be built.
-# Used by both workflows (build-ax3200.yml and fwupdate-sign-test.yml).
+# Used by the build workflow and the signing test workflow.
 #
 #   fwupdate-package.sh <tag> <out.tar.gz> <config> [<min-release>]
 #
@@ -81,8 +81,15 @@ logfile="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fwupdate-log.XXXXXX")" || exi
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 
+# The module's directory differs per build: there is one package/*/luci-app-fwupdate
+src="$(ls -d package/*/luci-app-fwupdate 2>/dev/null | head -n 1)"
+if [ -z "$src" ] || [ ! -d "$src" ]; then
+    warn_without "no package/*/luci-app-fwupdate in this tree"
+    exit 0
+fi
+
 python3 .github/scripts/fwupdate-updater.py \
-    --src package/ax3200/luci-app-fwupdate --config "$CONFIG" --tag "$TAG" --out "$OUT" \
+    --src "$src" --config "$CONFIG" --tag "$TAG" --out "$OUT" \
     --min-release "$MIN_RELEASE" --sign-key "$keyfile" --verify-keys "$keys" \
     --usign "$usign" >"$logfile" 2>&1
 rc=$?

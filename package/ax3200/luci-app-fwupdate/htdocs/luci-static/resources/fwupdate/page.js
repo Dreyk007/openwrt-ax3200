@@ -30,16 +30,16 @@ return baseclass.extend({
 			}, this))
 			.then(L.bind(function(status) {
 				this.data = status || {};
-				if (!common.feature(status, 'packages')) {
-					this.pkgs = null;
-					return null;
-				}
-				return this.fw_require('packages').then(L.bind(function(p) {
-					this.packages = p;
-					return L.resolveDefault(common.callPackages(), null);
-				}, this)).then(L.bind(function(list) {
-					this.pkgs = (list && list.added) ? list : { added: [], removed: [] };
-				}, this));
+/* BEGIN PACKAGES */
+				if (common.feature(status, 'packages'))
+					return this.fw_require('packages').then(L.bind(function(p) {
+						this.packages = p;
+						return L.resolveDefault(common.callPackages(), null);
+					}, this)).then(L.bind(function(list) {
+						this.pkgs = (list && list.added) ? list : { added: [], removed: [] };
+					}, this));
+/* END PACKAGES */
+				return null;
 			}, this));
 	},
 
@@ -80,13 +80,17 @@ return baseclass.extend({
 				E('div', { 'id': 'fwupdate-support' }),
 				E('div', { 'id': 'fwupdate-asu' }),
 				E('div', { 'class': 'cbi-section' }, [ E('h3', _('Installed firmware')), E('div', { 'id': 'fwupdate-installed' }) ]),
+/* BEGIN PACKAGES */
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-packages' }),
+/* END PACKAGES */
 				E('div', { 'class': 'cbi-section', 'id': 'fwupdate-release' }),
 				/* apart from the settings: it acts at once, they wait for "Save & Apply" */
 				E('div', { 'class': 'cbi-section' }, this.switchRow()),
 				mapNode
 			]);
+/* BEGIN PACKAGES */
 			this.restoreModal = common.createRestoreModal(L.bind(this.pollStatus, this));
+/* END PACKAGES */
 			this.refresh();
 			poll.add(L.bind(this.pollStatus, this), 5);
 			return this.root;
@@ -98,13 +102,17 @@ return baseclass.extend({
 	},
 
 	refresh: function() {
+/* BEGIN PACKAGES */
 		/* blocks while the packages come back, and waits for the restart after them */
 		if (this.restoreModal)
 			this.restoreModal.update(this.data);
+/* END PACKAGES */
 		this.renderSupport();
 		this.renderAsu();
 		this.renderInstalled();
+/* BEGIN PACKAGES */
 		this.renderPackages();
+/* END PACKAGES */
 		this.renderRelease();
 		this.resumeRollback();
 	},
@@ -205,13 +213,17 @@ return baseclass.extend({
 	},
 
 	askTurnOff: function() {
+/* BEGIN PACKAGES */
 		const pk = this.data.packages;
 		const notFinished = !!(pk && (pk.state == 'pending' || pk.state == 'waiting' || pk.state == 'failed' || pk.state == 'partial'));
 		const missing = (notFinished && this.packages) ? this.packages.notBack(this) : [];
+/* END PACKAGES */
 		ui.showModal(_('Turn off build updates?'), [
 			E('p', _('The build updates module is turned off completely: the router does not look for new releases.')),
+/* BEGIN PACKAGES */
 			(notFinished && missing.length) ? E('div', { 'class': 'alert-message warning' },
 				E('p', _('Not all of your packages have been installed again: %s. Turning off stops this; install them by hand afterwards.').format(missing.join(', ')))) : '',
+/* END PACKAGES */
 			common.dialogButtons([
 				E('button', { 'class': 'btn', 'click': ui.createHandlerFn(this, 'switchOffCancel') }, _('Cancel')),
 				E('button', { 'class': 'btn cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'doTurnOff') }, _('Turn off'))
@@ -238,7 +250,9 @@ return baseclass.extend({
 
 	showBusy: function() {
 		ui.showModal(_('Build updates'), [
-			E('p', _('A check, a download or the installation of your packages is running. Try again when it has finished.')),
+			E('p', common.feature(this.data, 'packages')
+				? _('A check, a download or the installation of your packages is running. Try again when it has finished.')
+				: _('A check or a download is running. Try again when it has finished.')),
 			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
 		]);
 	},
@@ -316,7 +330,10 @@ return baseclass.extend({
 		const releases = this.rollbackReleases();
 		if (!releases.length)
 			return;
-		const packages = this.packages && this.packages.count(this) > 0;
+		let packages = false;
+/* BEGIN PACKAGES */
+		packages = !!(this.packages && this.packages.count(this) > 0);
+/* END PACKAGES */
 		ui.showModal(_('Roll back to an earlier version'), [
 			E('p', packages ? _('The settings are kept, and the router installs your packages again.') : _('The settings are kept.')),
 			E('div', { 'style': 'max-height:60vh; overflow:auto; margin-bottom:1em' }, releases.map(L.bind(function(r, i) {
@@ -442,9 +459,11 @@ return baseclass.extend({
 		});
 
 		/* without the settings the list of packages is not kept either */
+/* BEGIN PACKAGES */
 		const count = this.packages ? this.packages.count(this) : 0;
 		const pkgAllowed = keepAllowed && this.keep;
 		const keepPkgs = this.packages ? this.packages.keepInput(this, pkgAllowed && count > 0) : '';
+/* END PACKAGES */
 
 		const guides = st.releases.filter(function(r) { return r.upgrade != 'auto' && r.note_url; });
 		const instructions = guides.map(function(r, i) {
@@ -457,11 +476,13 @@ return baseclass.extend({
 		/* a row of its own: the themes align .cbi-page-actions differently */
 		items.push(E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:.6em 1em; margin:1em 0' }, [
 			(st.method != 'manual') ? E('label', {}, [ keep, ' ', _('Keep settings') ]) : '',
+/* BEGIN PACKAGES */
 			(st.method != 'manual' && this.packages) ? E('label', {
 				'title': count
 					? (pkgAllowed ? null : _('Without the settings the list of packages is not kept either.'))
 					: _('Nothing to keep yet: you have not installed or removed any packages. Packages you install later are installed again after an update.')
 			}, [ keepPkgs, ' ', _('Keep my packages (%d)').format(count) ]) : '',
+/* END PACKAGES */
 			/* the only filled button of the page; a release to be installed by hand has its
 			 * instructions there instead */
 			...((st.method == 'manual') ? instructions : [ E('button', {
@@ -474,13 +495,16 @@ return baseclass.extend({
 			}, skipped ? _('Show this release again') : _('Skip this release')) : ''
 		]));
 
+/* BEGIN PACKAGES */
 		/* only while the packages are kept */
 		if (st.method != 'manual' && count && pkgAllowed && this.keepPackages)
 			items.push(this.packages.details(this));
+/* END PACKAGES */
 
 		dom.content(node, items);
 	},
 
+/* BEGIN PACKAGES */
 	renderPackages: function() {
 		const pk = this.data.packages;
 		const node = this.node('fwupdate-packages');
@@ -493,6 +517,7 @@ return baseclass.extend({
 		node.style.display = '';
 		dom.content(node, this.packages.render(this));
 	},
+/* END PACKAGES */
 
 	handleCheck: function() {
 		return common.callCheck().then(L.bind(function() {
@@ -763,7 +788,11 @@ return baseclass.extend({
 	/* the same as Backup / Flash Firmware -> Generate archive, with the current list of packages */
 	handleBackup: function(ev) {
 		const parent = ev.currentTarget.parentNode;
-		return L.resolveDefault(common.callPackagesSave(), null).then(function() {
+		let saved = null;
+/* BEGIN PACKAGES */
+		saved = common.callPackagesSave();
+/* END PACKAGES */
+		return L.resolveDefault(saved, null).then(function() {
 			const form = E('form', {
 				'method': 'post',
 				'action': L.env.cgi_base + '/cgi-backup',

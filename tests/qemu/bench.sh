@@ -4191,6 +4191,37 @@ PY
     return $rc
 }
 
+rb_list_min_order_check() { # no rollback_min in release.json: build.json's, else the built-in one, else no rollback
+    local b=/usr/share/fwupdate/build.json m=/usr/share/ucode/fwupdate/defaults.uc rc=0 step edit want
+    local r17 r16 r15
+    r17="'$(rb_tag r17)'" r16="'$(rb_tag r16)'" r15="'$(rb_tag r15)'"
+    cp "$FWU_SRV/release.json" "$W/rb-release-full.json" || return 1
+    python3 - "$FWU_SRV/release.json" <<'PY' || return 1
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop('rollback_min')
+json.dump(d, open(p, 'w'), ensure_ascii=False, indent=1)
+PY
+    r "cp $b /tmp/build.json.keep && cp $m /tmp/defaults.uc.keep" || return 1
+    for step in build package none; do
+        case "$step" in
+            build)   want="[$r17, $r16]"; edit="sed -i 's/\"rollback_min\":\"[^\"]*\"/\"rollback_min\":\"$(rb_tag r16)\"/' $b" ;;
+            package) want="[$r17, $r16, $r15]"; edit="sed -i 's/,\"rollback_min\":\"[^\"]*\"//' $b && ! grep -q rollback_min $b" ;;
+            none)    want="[]"; edit="sed -i \"s/rollback_min = '.*'/rollback_min = ''/\" $m" ;;
+        esac
+        if ! r "$edit" || ! r '/usr/libexec/fwupdate check' ||
+           ! fwu_json /tmp/fwupdate/status.json "[r['tag'] for r in s['rollback']['releases']] == $want"; then
+            echo "lowest release from '$step': want $want, status: $(r 'cat /tmp/fwupdate/status.json' | head -c 500)"
+            rc=1; break
+        fi
+    done
+    r "cp /tmp/build.json.keep $b && cp /tmp/defaults.uc.keep $m" || rc=1
+    mv "$W/rb-release-full.json" "$FWU_SRV/release.json" || return 1
+    r '/usr/libexec/fwupdate check' || return 1
+    return $rc
+}
+
 RB_PKG_DIR="$W/rb-updater"
 rb_build_updater_pkg() {
     local d="$RB_PKG_DIR"
@@ -4326,6 +4357,7 @@ test_rollback_group() {
     fi
     check "a reset between the installed release and the target hides the targets behind it" rb_list_reset_check
     check "with $(rb_tag r17) as the latest release and no rollback_min the list still ends at $(rb_tag r15)" rb_list_no_min_check
+    check "without rollback_min in release.json the build's value counts, then the updater code's, and with neither no release is offered" rb_list_min_order_check
     check "the target's release.json missing fails with release_missing and leaves no files" rb_err_missing_release
     check "a wrong SHA-256 of the target image fails with checksum and leaves no image" rb_err_wrong_sha
     check "a cancel during the download stops it, leaves no part or image and no process" rb_err_cancel

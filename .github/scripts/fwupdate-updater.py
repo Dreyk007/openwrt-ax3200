@@ -241,10 +241,28 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def strip_packages(text):
+    """Delete the /* BEGIN PACKAGES */ ... /* END PACKAGES */ blocks (lines inclusive)."""
+    out = []
+    skip = False
+    for line in text.splitlines(keepends=True):
+        if not skip and 'BEGIN PACKAGES' in line:
+            skip = True
+            continue
+        if skip:
+            if 'END PACKAGES' in line:
+                skip = False
+            continue
+        out.append(line)
+    if skip:
+        raise SystemExit('unclosed BEGIN PACKAGES block')
+    return ''.join(out)
+
+
 def collect_files(src, packages_on):
     files = {}
     ucode = src / 'root/usr/share/ucode/fwupdate'
-    mods = ['common', 'build', 'fetch', 'rollback', 'release', 'image', 'cli_fwupdate']
+    mods = ['common', 'build', 'defaults', 'fetch', 'rollback', 'release', 'image', 'cli_fwupdate']
     if packages_on:
         mods += ['packages', 'cli_packages']
     for name in mods:
@@ -255,7 +273,10 @@ def collect_files(src, packages_on):
     htdocs = src / 'htdocs/luci-static/resources/fwupdate'
     js = ['page', 'notice', 'common'] + (['packages'] if packages_on else [])
     for name in js:
-        files[f'htdocs/fwupdate/{name}.js'] = (htdocs / f'{name}.js').read_bytes()
+        data = (htdocs / f'{name}.js').read_text(encoding='utf-8')
+        if not packages_on:
+            data = strip_packages(data)
+        files[f'htdocs/fwupdate/{name}.js'] = data.encode('utf-8')
     for po in sorted((src / 'po').glob('*/fwupdate.po')):
         lang = po.parent.name
         if lang == 'templates':
@@ -363,6 +384,18 @@ def main():
         raise SystemExit(f'unexpected min-release {a.min_release!r}')
 
     files = collect_files(src, packages_on)
+    # the build's lowest rollback target travels with the updater code (fwupdate.defaults), so
+    # that an image whose build.json predates CONFIG_FWUPDATE_ROLLBACK_MIN still offers them
+    rb_min = config_string(cfg, 'FWUPDATE_ROLLBACK_MIN')
+    if rb_min and not re.fullmatch(tag_re, rb_min):
+        raise SystemExit(f'unexpected FWUPDATE_ROLLBACK_MIN {rb_min!r}')
+    defs = files['ucode/fwupdate/defaults.uc'].decode('utf-8').splitlines(keepends=True)
+    hits = [i for i, l in enumerate(defs) if l == "export const rollback_min = '';\n"]
+    if len(hits) != 1:
+        raise SystemExit("ucode/fwupdate/defaults.uc must hold the line "
+                         "export const rollback_min = ''; exactly once")
+    defs[hits[0]] = "export const rollback_min = '%s';\n" % rb_min
+    files['ucode/fwupdate/defaults.uc'] = ''.join(defs).encode('utf-8')
     manifest = {
         'schema': 1,
         'tag': a.tag,

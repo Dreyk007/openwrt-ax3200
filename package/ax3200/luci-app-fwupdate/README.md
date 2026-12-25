@@ -1,8 +1,8 @@
 # luci-app-fwupdate — firmware updates for an OpenWrt build
 
 Checks the GitHub releases of a firmware build, shows a notice on the LuCI Overview page and
-installs a new release from the update page (*AX3200 / Redmi AX6S → Build updates*), with the settings kept
-and, if wanted, the user's packages installed again after the update. From R18 the page can also
+installs a new release from the update page (*Build updates*, in the build's own menu or under
+*System*), with the settings kept and, if wanted, the user's packages installed again after the update. From R18 the page can also
 roll back to an earlier release in the same way. The updater also updates
 itself: a small core stays in the image, and the updater code comes as a signed package with
 every release.
@@ -12,18 +12,24 @@ GitHub passes its values in and can switch *Keep my packages* and the self-updat
 
 ## What a build provides
 
-Eight options, shown under this package in `menuconfig`:
+Eleven options, shown under this package in `menuconfig`:
 
 | Option | Meaning | Example |
 |---|---|---|
 | `CONFIG_FWUPDATE_NAME` | how the build is called in the page title and the notice; empty: no name | `AX3200 / AX6S` |
+| `CONFIG_FWUPDATE_MENU` | title of the build's own top-level LuCI menu that holds *Build updates* (`admin/<id>`); empty: no menu of its own, the page stays under *System* (`admin/system/fwupdate`) | `AX3200 / Redmi AX6S` |
 | `CONFIG_FWUPDATE_ID` | the id in the release tag `vX.Y.Z-<id>-rN` and in the release file; letters, digits and `_` — **required** | `ax3200` |
 | `CONFIG_FWUPDATE_PROTECTED` | space-separated packages of the build that *Keep my packages* never removes | `luci-app-tuning` |
 | `CONFIG_FWUPDATE_PACKAGES` | *Keep my packages* (default on) | `y` |
 | `CONFIG_FWUPDATE_SUPPORT_URL` | the project's support page, shown under the update page description with the yellow *Support the project* button until a `release.json` names another one; empty: no line | `https://dreyk007.github.io/support/` |
 | `CONFIG_FWUPDATE_SELF_UPDATE` | the router takes the signed updater package of a new release (default on) | `y` |
 | `CONFIG_FWUPDATE_CACHE` | the verified updater package is kept across reboots (default on, needs `SELF_UPDATE`) | `y` |
+| `CONFIG_FWUPDATE_MEMCHECK` | memory test for routers with little RAM: `MemAvailable` for the image plus 6 MiB after dropping the clean page cache (waiting up to 60 s) instead of `df`; for updates and rollbacks. Off (default): `df` | `y` |
+| `CONFIG_FWUPDATE_ROLLBACK_MIN` | the lowest release tag rollback offers when a `release.json` names no `rollback_min` (`vX.Y.Z-<id>-rN`); empty and no `rollback_min`: no rollback. The value also goes into the updater package, for images whose `build.json` predates the option | `v25.12.6-ax3200-r15` |
 | `CONFIG_FWUPDATE_PUBKEYS` | at most two public keys that may sign an updater package, separated by spaces, each the base64 line of a `usign -G` `.pub` file; empty: no package is accepted | `RWQ9…` |
+
+With `CONFIG_FWUPDATE_SELF_UPDATE` on the package depends on `usign`, the verifier of the
+updater package.
 
 The build stops with a message while `ID` is empty, when `SUPPORT_URL` is neither
 empty nor an `https://` URL, and when `PUBKEYS` holds more than two lines or a line that is not a
@@ -32,7 +38,7 @@ package and runs its built-in code. The package writes the values to
 `/usr/share/fwupdate/build.json` at build time:
 
 ```json
-{"name":"AX3200 / AX6S","id":"ax3200","protected":["luci-app-tuning"],"api":1,"features":{"packages":true,"self_update":true,"cache":true},"support":"https://dreyk007.github.io/support/"}
+{"name":"AX3200 / AX6S","id":"ax3200","protected":["luci-app-tuning"],"api":1,"features":{"packages":true,"self_update":true,"cache":true,"memcheck":false},"support":"https://dreyk007.github.io/support/","rollback_min":"v25.12.6-ax3200-r15"}
 ```
 
 `api` is the interface level of the core (see *API level 1* below). The updater reads the values
@@ -53,8 +59,8 @@ the router checks, `COMMIT` is shown to nobody but recorded in the check. The re
 only from here, so a fork's images follow the fork; the build takes it from its CI (the
 workflow's repository) or from a GitHub `origin` remote. An image whose `REPO` is empty (a local
 build from a tree without one) has nothing to check: the check fails with `norepo` and the page
-says so. `build.json` carries a `repo` only when `ax3200-update.sh` prepares an image older than
-the modular updater, whose release file may name none.
+says so. `build.json` carries a `repo` only when the build's update script prepares an image
+older than the modular updater, whose release file may name none.
 
 With `CONFIG_FWUPDATE_SELF_UPDATE` off the image installs no `selfupdate.uc`, no keys and no
 `loader.js`; the launchers run the built-in code only, the page and the Overview load the
@@ -63,8 +69,16 @@ rollback.
 
 With `CONFIG_FWUPDATE_PACKAGES` off the package installs neither `fwupdate-packages` nor the
 `packages.uc`/`cli_packages.uc` modules, the `cmd/fwupdate-packages.uc` entry, the `packages.js`
-part, the uci-defaults script and the keep.d entry; the `packages*` methods answer
-`{"error":"disabled"}` and `upgrade` ignores `packages: true`.
+part, the preload class, the uci-defaults script and the keep.d entry; the packages parts of
+`common.js`, `page.js` and `notice.js` are cut out at their `BEGIN PACKAGES`/`END PACKAGES`
+markers (in the image and in the updater package), and the page and the notice show no dialog
+about packages; the `packages*` methods answer `{"error":"disabled"}` and `upgrade` ignores
+`packages: true`.
+
+For every build the Makefile empties the whole-line `//` comments of the installed ucode (the
+launchers, the daemon, the modules, the commands and the rpcd plugin) to save flash: the lines
+stay empty, so the installed ucode has no comment lines left while its line numbers are those of
+the source (and `#!` stays); the source tree and the updater package keep their comments.
 
 ## Core and updater code
 
@@ -72,14 +86,17 @@ The updater is split in two parts:
 
 | | Core: only in the image | Updater code: built-in copy and package |
 |---|---|---|
-| ucode | the launchers `/usr/libexec/fwupdate` and `/usr/libexec/fwupdate-packages`; `fwupdate.onoff` (`onoff.uc`); `fwupdate.selfupdate` (`selfupdate.uc`, plain script) | `common`, `build`, `fetch`, `rollback`, `release`, `image`, `packages`, `cli_fwupdate`, `cli_packages` in `/usr/share/ucode/fwupdate/`; the command entries `/usr/share/fwupdate/cmd/fwupdate.uc` and `fwupdate-packages.uc` |
+| ucode | the launchers `/usr/libexec/fwupdate` and `/usr/libexec/fwupdate-packages`; `fwupdate.onoff` (`onoff.uc`); `fwupdate.selfupdate` (`selfupdate.uc`, plain script) | `common`, `build`, `defaults`, `fetch`, `rollback`, `release`, `image`, `packages`, `cli_fwupdate`, `cli_packages` in `/usr/share/ucode/fwupdate/`; the command entries `/usr/share/fwupdate/cmd/fwupdate.uc` and `fwupdate-packages.uc` |
 | LuCI | the rpcd plugin and its ACL, `menu.d`, the preload class `preload/fwupdate.js` (the warning while a restore waits, on every LuCI page); the loader view `view/system/fwupdate.js`, the loader include `view/status/include/05_fwupdate.js` and `fwupdate/loader.js` | `fwupdate/page.js`, `fwupdate/notice.js`, `fwupdate/common.js`, `fwupdate/packages.js` and the package's `i18n/<lang>.json` |
 | other | init script, daemon, uci-defaults, keep.d, `/etc/config/fwupdate`, `build.json`, `/usr/share/fwupdate/keys/<fingerprint>` | — |
 
 `onoff.uc` is self-contained: it imports only `fs` and `uci`, so the core works without the
 updater modules. `selfupdate.uc` is a plain-script module (`require('fwupdate.selfupdate')`
 returns its functions) and the launchers load it only when the file exists; it never comes from
-a package.
+a package. `defaults.uc` holds the lowest rollback target when neither `release.json` nor
+`build.json` names one (`export const rollback_min = '';` in the source tree): the Makefile fills
+it in for the built-in copy and `fwupdate-updater.py` for the updater package, from
+`CONFIG_FWUPDATE_ROLLBACK_MIN`.
 
 The package mirrors the built-in layout under four directories:
 
@@ -112,7 +129,7 @@ runs these steps:
    once, then runs the built-in code in the same call.
 3. **The built-in code** otherwise: `/usr/share/fwupdate/cmd/<name>.uc`, or the imported command
    module when that file does not exist (a launcher run from a temporary directory by
-   `ax3200-update.sh`).
+   an update script).
 4. **After `fwupdate check`** ends with 0, built-in or package, the core runs its `selfupdate`
    step (see *Taking an updater package*); it never takes this step from the package.
 
@@ -226,7 +243,7 @@ Where each part goes:
 - **Spare secret** (`fwupdate-spare.sec`): kept by the owner outside GitHub.
 - **Public keys**: the base64 line of each `.pub` file (`tail -n 1 fwupdate-working.pub` and
   `tail -n 1 fwupdate-spare.pub`), separated by a space, into `CONFIG_FWUPDATE_PUBKEYS` in
-  `ax3200.config`. The build installs each as `/usr/share/fwupdate/keys/<fingerprint>`
+  the build's seed config. The build installs each as `/usr/share/fwupdate/keys/<fingerprint>`
   (fingerprint of `usign -F -p`), the format `usign -V -P` expects.
 
 Replacing a key:
@@ -260,7 +277,7 @@ option `fwupdate.settings.url` points it at a test server instead.
 URL — may only redirect to https, the connect timeout (30 s), the total deadline (60 s for the
 check, 840 s for the image, 120 s for the updater package) and the speed limit (the image: less
 than 1 KiB/s for 60 s is a stall) are curl's own limits, and its exit codes are mapped to the
-errors the page and `ax3200-update.sh` know:
+errors the page and an update script know:
 
 | curl exit | error |
 |---|---|
@@ -271,6 +288,15 @@ errors the page and `ax3200-update.sh` know:
 | 28 | `stalled` (the check reports it as `network`) |
 | 23 | `space` (the check reports it as `response`) |
 | anything else, e.g. 1, a refused redirect | `response` |
+
+Before a download starts, the room for the image is checked: free space of `df` in `/tmp` for the
+image plus 16 MiB (sysupgrade keeps the settings backup there too) — or, with
+`CONFIG_FWUPDATE_MEMCHECK`, `MemAvailable` for the image plus 6 MiB (6144 KiB). `/tmp` is a tmpfs
+on routers with little RAM, where `df` shows room when the memory is short: the clean page cache
+is dropped first, the test waits up to 60 s for `MemAvailable` to recover and counts the time
+against the download's 840 s deadline. `download.json` then carries `mem` (`needed`, `available`,
+`before_drop`, `waited`, all KiB; only with the feature) and the error `space` is shown with the
+megabytes available and needed. Updates and rollbacks use the same test.
 
 Before a download starts, `download()` reads `release.json` again and writes `download.json` with
 `checking: true` while it does. When the image of the same release was already downloaded and
@@ -309,9 +335,11 @@ The page's *Installed firmware* section shows *Roll back to an earlier version�
 `rollback.releases` holds the entries of `release.json`'s `releases` that are older than the
 installed release, at least the threshold and sorted newest first (`tag`, `date`, `url`,
 `upgrade`). The threshold is `rollback_min` of the latest `release.json` (a full tag) when
-present; without it, `v25.12.6-ax3200-r15`, built into `rollback.uc`. A target is
-left out when any entry strictly between it and the installed release has `upgrade` other than
-`auto` (an unknown method counts as `manual`). A failed check keeps the last list. The latest
+present, else the build's `rollback_min` (`CONFIG_FWUPDATE_ROLLBACK_MIN`, in `build.json`), else
+the value the updater code was built with (in the package's `fwupdate.defaults`, for an image
+whose `build.json` predates the option); with none, or with an empty value, no release is
+offered. A target is left out when any entry strictly between it and the installed release has
+`upgrade` other than `auto` (an unknown method counts as `manual`). A failed check keeps the last list. The latest
 `release.json` lists at most the last 20 releases, so older ones cannot be offered.
 
 The updater code's rpc methods, reached through the core's `call {method, args}`:
@@ -519,15 +547,19 @@ on page, and the plugin answers `source` and `call` with `off`.
 A return through an older release: a `requested` restore that becomes `pending` in
 `fwupdate-packages boot` while the module is off calls `turn_on()` first and logs `build updates
 turned on again: the update was installed with Keep my packages`; without *Keep my packages*
-there is no `boot()` and the module stays off. `ax3200-update.sh` prints that build updates are
-turned off and exits 2.
+there is no `boot()` and the module stays off. The build's update script prints that build
+updates are turned off and exits 2.
 
 ## Loaders and translations
 
-The top-level LuCI menu *AX3200 / Redmi AX6S* contains *Build updates*
-(`admin/ax3200/fwupdate`); `admin/system/fwupdate` remains a hidden alias, so old bookmarks and
-links of older code work. The Overview loads `view/status/include/05_fwupdate.js`; both pages
-are loaders in the core. A loader asks the plugin's `source {path}` for the active
+With `CONFIG_FWUPDATE_MENU` set, the build's own top-level LuCI menu (its title, e.g. *AX3200 /
+Redmi AX6S*) contains *Build updates* (`admin/<id>/fwupdate`); `admin/system/fwupdate` remains a
+hidden alias, so old bookmarks and links of older code work. Without a menu title the page stays
+under *System* (`admin/system/fwupdate`), as before. The `menu.d` file in the source tree is the
+one for *System*; with a title the Makefile writes the installed one from `menu.json.in`, which
+lies outside `root/` and is no `.json`, so that LuCI's `i18n-scan.pl` does not take its
+placeholders for strings to translate. The Overview loads `view/status/include/05_fwupdate.js`;
+both pages are loaders in the core. A loader asks the plugin's `source {path}` for the active
 package's `htdocs/fwupdate/page.js` or `htdocs/fwupdate/notice.js`, compiles it the way
 `luci.js` does — fetching its leading `require` lines first and evaluating the source as
 `(function(window, document, L, <aliases>) { <source> })` — and runs the module on itself. A
@@ -602,7 +634,7 @@ Under `/tmp/fwupdate` (recreated per boot):
 |---|---|
 | `status.json` | `checked`, `success`, `error`, `installed` (release, repo, commit), `local`, `update`, `method` (`auto`/`reset`/`manual`), `latest` (tag, version, number, date, url, sysupgrade), `releases[]` (tag, date, url, upgrade, note, note_url, changes), `rollback` (`releases[]`: tag, date, url, upgrade of the offered older releases, newest first), `support` (the release's link when it names a valid one) |
 | `release.json` | the validated `release.json` of the last successful check, including `updater` |
-| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail`, `rollback` (`true` for a rollback image; `tag` then names its target) |
+| `download.json` | `state` (`downloading`/`ready`/`error`), `checking` (while `release.json` is read again), `verifying` (while the image is validated; state stays `downloading`), `tag`, `size`, `done` (bytes; the full size from `verifying` on), `started`, `sha256`, `valid`, `allow_backup`, `error`, `detail`, `rollback` (`true` for a rollback image; `tag` then names its target), `mem` (`needed`, `available`, `before_drop`, `waited` in KiB; with `CONFIG_FWUPDATE_MEMCHECK`) |
 | `firmware.bin`, `firmware.part` | the downloaded image and the download in progress |
 | `download.pid`, `download.cancel` | pid of a download started by the page and the cancel marker of one without a pid; removed when the download ends |
 | `rollback.pid`, `rollback.release.json`, `rollback.cancel` | pid of the running `fwupdate rollback` command, its fetched target `release.json` and the cancel marker before the pidfile exists; removed when the rollback ends |
@@ -689,10 +721,10 @@ return.
 
 ## Taking the package into another build
 
-Copy `package/ax3200/luci-app-fwupdate/` (the directory name is up to you, but the files under
+Copy `package/<name>/luci-app-fwupdate/` (the directory name is up to you, but the files under
 `/usr/libexec/`, `/usr/share/fwupdate/cmd/` and the rpcd object are named) into another build's
 `package/` tree, copy `.github/scripts/fwupdate-updater.py` and
-`.github/scripts/fwupdate-package.sh` and the workflow steps, set the eight options, make the
+`.github/scripts/fwupdate-package.sh` and the workflow steps, set the options, make the
 two key pairs, and have the build write `/etc/<id>_release` (with `REPO`) and publish `release.json` with
 `fwupdate-release-json.py --id <id>` (and `--updater`). With `CONFIG_FWUPDATE_PACKAGES` off the
 package leaves out the packages files as described above; with `CONFIG_FWUPDATE_SELF_UPDATE`

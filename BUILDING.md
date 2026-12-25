@@ -32,7 +32,7 @@ The workflow [`.github/workflows/build-ax3200.yml`](.github/workflows/build-ax32
 * **Release tag** — empty for the next `v<OpenWrt version>-ax3200-r<N>`;
 * **Publish as a pre-release**: routers do not offer pre-releases as updates;
 * **Update from LuCI** — `auto`; `reset` if the release can only be installed without keeping the settings; `manual` if it has to be installed by hand (no update button). For `reset` and `manual` the notes (and optionally a link to the instructions) are shown on the router's update page;
-* **`rollback_min`** — the oldest release tag the update page may roll back to (`rollback_min` in `release.json`; default `v25.12.6-ax3200-r15`; empty leaves the field out and the updater uses that same tag);
+* **`rollback_min`** — the oldest release tag the update page may roll back to (`rollback_min` in `release.json`; default `v25.12.6-ax3200-r15`; empty leaves the field out and the updater uses `CONFIG_FWUPDATE_ROLLBACK_MIN` of `ax3200.config`);
 * **Runner image** — `ubuntu-26.04`, or `ubuntu-24.04` as a fallback.
 
 **Repository settings** (*Settings → Secrets and variables → Actions*):

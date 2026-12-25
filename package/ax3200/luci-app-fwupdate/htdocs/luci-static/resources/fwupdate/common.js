@@ -13,11 +13,13 @@ const callCheck = rpc.declare({ object: 'luci.fwupdate', method: 'check', params
 const callUpgrade = rpc.declare({ object: 'luci.fwupdate', method: 'upgrade', params: [ 'keep', 'packages' ] });
 const callSkip = rpc.declare({ object: 'luci.fwupdate', method: 'skip', params: [ 'tag' ] });
 const callAsuOff = rpc.declare({ object: 'luci.fwupdate', method: 'asu_off' });
+/* BEGIN PACKAGES */
 const callPackages = rpc.declare({ object: 'luci.fwupdate', method: 'packages' });
 const callPackagesSave = rpc.declare({ object: 'luci.fwupdate', method: 'packages_save' });
 const callPackagesRetry = rpc.declare({ object: 'luci.fwupdate', method: 'packages_retry' });
 const callPackagesCancel = rpc.declare({ object: 'luci.fwupdate', method: 'packages_cancel' });
 const callPackagesDismiss = rpc.declare({ object: 'luci.fwupdate', method: 'packages_dismiss' });
+/* END PACKAGES */
 const callFwRpc = rpc.declare({ object: 'luci.fwupdate', method: 'call', params: [ 'method', 'args' ] });
 
 /* the router's uptime in the last status and when that came */
@@ -51,9 +53,11 @@ function callRollbackCancel() {
 function callRollbackInstall(tag, packages) {
 	return callFwRpc('rollback_install', { tag: tag, packages: !!packages });
 }
+/* BEGIN PACKAGES */
 function callPackagesClose() {
 	return callFwRpc('packages_close', {});
 }
+/* END PACKAGES */
 
 /* the page checks again when it opens and the last successful check is older than this (seconds) */
 const CHECK_AGE = 3600;
@@ -121,9 +125,11 @@ function checkError(e) {
 	return e;
 }
 
+/* BEGIN PACKAGES */
 function names(list) {
 	return list.map(function(p) { return (typeof p == 'string') ? p : p.name; }).join(', ');
 }
+/* END PACKAGES */
 
 /* the buttons at the end of a dialog: a gap between them, also when they wrap on a phone */
 function dialogButtons(buttons) {
@@ -132,7 +138,10 @@ function dialogButtons(buttons) {
 
 function downloadError(dl) {
 	switch (dl.error) {
-	case 'space': return _('There is not enough free memory for the update.');
+	case 'space': return (dl.mem && dl.mem.available != null && dl.mem.needed != null)
+		? _('There is not enough free memory for the update: %s MB available, %s MB needed. Restart the router and try again; if that does not help, install the update by hand in System → Backup / Flash Firmware.')
+			.format((dl.mem.available / 1024).toFixed(1), (dl.mem.needed / 1024).toFixed(1))
+		: _('There is not enough free memory for the update.');
 	case 'network': return _('The download failed: no connection to GitHub.');
 	case 'tls': return _("The download failed: the secure connection to GitHub could not be verified. Check the router's time.");
 	case 'response': return _("The download failed: GitHub's answer could not be read.");
@@ -176,11 +185,13 @@ function supportLine(url) {
 	]);
 }
 
+/* BEGIN PACKAGES */
 /* a restore that has just ended and restarts the router in a moment */
 function rebootPending(d) {
 	const pk = d && d.packages;
 	return !!(pk && pk.reboot && (pk.state == 'done' || pk.state == 'partial') && d.booted && pk.finished >= d.booted);
 }
+/* END PACKAGES */
 
 /* is a feature of this build on (build.json features, as the status carries them) */
 function feature(d, name) {
@@ -279,11 +290,13 @@ function showWaitError(why, restart) {
 
 /* ---- the warning while a restore waits for the internet ---- */
 
+/* BEGIN PACKAGES */
 /* the attempts line of a waiting restore, as the update page has always shown it */
 function attemptsText(pk) {
 	return _('Attempts: %d, the last at %s.').format(pk.attempts || 0, fmtTime(pk.tried)) +
 		((pk.next && pk.phase != 'connecting') ? ' ' + _('The next one at about %s.').format(fmtClock(pk.next)) : '');
 }
+/* END PACKAGES */
 
 /*
  * The look of a notification of this package. Footstrap draws every button in a notification
@@ -306,6 +319,7 @@ function notificationStyle(id) {
 	document.head.appendChild(E('style', { 'id': id + '-style' }, css));
 }
 
+/* BEGIN PACKAGES */
 /* the buttons of the warning: they call the rpc and then onChange (to refresh the status) */
 function waitingButtons(onChange) {
 	const run = function(btn, fn) {
@@ -362,8 +376,11 @@ function waitingBox(pk, onChange) {
 	const items = waitingParts(pk, onChange);
 	return items ? E('div', { 'class': 'alert-message warning' }, items) : null;
 }
+/* END PACKAGES */
 
 /* ---- the restore of the user's packages after an update ---- */
+
+/* BEGIN PACKAGES */
 
 /* after a boot the first attempt starts once the internet works, at this uptime at the latest
  * (packages.uc) */
@@ -499,17 +516,25 @@ function createRestoreModal(onChange) {
 
 	return { update: update, close: close };
 }
+/* END PACKAGES */
 
 /* LuCI takes a module's factory for a class and hands out an instance with these
  * members; they all work on the closures declared above. */
 return baseclass.extend({
 	callStatus, callModule, callCheck, callDownloadStart, callDownloadCancel, callUpgrade,
-	callSkip, callAsuOff, callPackages, callPackagesSave,
-	callPackagesRetry, callPackagesCancel, callPackagesDismiss, callPackagesClose,
+	callSkip, callAsuOff,
+/* BEGIN PACKAGES */
+	callPackages, callPackagesSave, callPackagesRetry, callPackagesCancel, callPackagesDismiss,
+	callPackagesClose,
+/* END PACKAGES */
 	callRollbackStart, callRollbackCancel, callRollbackInstall, CHECK_AGE,
 	LIST_STYLE, noteText, fmtDate, fmtTime,
 	fmtClock, pad, mb, checkError,
-	names, dialogButtons, downloadError, rebootPending, feature, supportLine,
-	waitForRestart, updatePageUrl, showWaitError, restoreStep, createRestoreModal,
-	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox, notificationStyle
+	dialogButtons, downloadError, feature, supportLine,
+	waitForRestart, updatePageUrl, showWaitError,
+/* BEGIN PACKAGES */
+	names, rebootPending, restoreStep, createRestoreModal,
+	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox,
+/* END PACKAGES */
+	notificationStyle
 });
