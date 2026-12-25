@@ -1,0 +1,111 @@
+From 82502ca39657cc66c4a1b224bccf8d674f973cdb Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 14 Dec 2026 11:40:02 +0100
+Subject: [PATCH] wifi: mt76: mt7915: update the BSS channel after a channel
+ change
+
+mt7915 sends BSS_INFO_RF_CH only when a BSS is added. A channel switch
+or a width change retunes the band in mt7915_config(), but the BSS
+records of the firmware keep the old channel and width. The firmware
+caps the MU bandwidth of a station at the width of its BSS, so after a
+narrowing from 80 to 40 MHz it builds DL MU PPDUs for 80 MHz and
+reports "Invalid TXCMD BW(2) > PHY BW(1)". The downlink of the band
+then stalls, also after a new association, until the BSS restarts.
+After a widening, MU stays limited to the old width.
+
+Send BSS_INFO_RF_CH for each BSS of the phy after the operating channel
+changes, like mt7996 does on a width change. Skip off-channel periods
+and test mode, which do not change the operating channel of a BSS.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+diff --git a/mt7915/main.c b/mt7915/main.c
+index 702c9296..6b8e2c51 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -497,6 +497,24 @@ out:
+ 	return err;
+ }
+ 
++static void
++mt7915_bss_rfch_update_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct mt7915_phy *phy = data;
++	bool bss_added;
++
++	if (vif->type == NL80211_IFTYPE_MONITOR)
++		return;
++
++	if (vif->type == NL80211_IFTYPE_STATION)
++		bss_added = !is_zero_ether_addr(vif->bss_conf.bssid);
++	else
++		bss_added = vif->bss_conf.enable_beacon;
++
++	if (bss_added)
++		mt7915_mcu_update_bss_rfch(phy, vif);
++}
++
+ static int mt7915_config(struct ieee80211_hw *hw, int radio_idx,
+ 			 u32 changed)
+ {
+@@ -547,6 +565,14 @@ static int mt7915_config(struct ieee80211_hw *hw, int radio_idx,
+ 		mt76_wr(dev, MT_WF_RFCR(band), rxfilter);
+ 	}
+ 
++	if ((changed & IEEE80211_CONF_CHANGE_CHANNEL) &&
++	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL) &&
++	    !mt76_testmode_enabled(phy->mt76))
++		ieee80211_iterate_active_interfaces_mtx(hw,
++							IEEE80211_IFACE_ITER_NORMAL,
++							mt7915_bss_rfch_update_iter,
++							phy);
++
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return 0;
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index cf992096..76ae70d9 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -886,6 +886,24 @@ out:
+ 				     MCU_EXT_CMD(BSS_INFO_UPDATE), true);
+ }
+ 
++int mt7915_mcu_update_bss_rfch(struct mt7915_phy *phy,
++			       struct ieee80211_vif *vif)
++{
++	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
++	struct mt7915_dev *dev = phy->dev;
++	struct sk_buff *skb;
++
++	skb = __mt76_connac_mcu_alloc_sta_req(&dev->mt76, &mvif->mt76, NULL,
++					      MT7915_BSS_UPDATE_MAX_SIZE);
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++
++	mt7915_mcu_bss_rfch_tlv(skb, vif, phy);
++
++	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
++				     MCU_EXT_CMD(BSS_INFO_UPDATE), true);
++}
++
+ /** starec & wtbl **/
+ int mt7915_mcu_add_tx_ba(struct mt7915_dev *dev,
+ 			 struct ieee80211_ampdu_params *params,
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 7a21da19..0f484089 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -510,6 +510,8 @@ int mt7915_mcu_add_dev_info(struct mt7915_phy *phy,
+ 			    struct ieee80211_vif *vif, bool enable);
+ int mt7915_mcu_add_bss_info(struct mt7915_phy *phy,
+ 			    struct ieee80211_vif *vif, int enable);
++int mt7915_mcu_update_bss_rfch(struct mt7915_phy *phy,
++			       struct ieee80211_vif *vif);
+ int __mt7915_mcu_add_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+ 			 struct ieee80211_sta *sta, struct mt76_wcid *wcid,
+ 			 int conn_state, bool newly);
+-- 
+2.53.0
+

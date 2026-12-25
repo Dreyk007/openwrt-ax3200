@@ -1,0 +1,38 @@
+From a703950f2ab62dbb23e00a00404e2e746eb211ee Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 23 Nov 2026 07:16:09 +0100
+Subject: [PATCH] wifi: mt76: mt7915: start a CAC that follows the in-service
+ state
+
+mt7915_dfs_init_radar_detector() starts a CAC only from the unknown or
+disabled DFS state. If the channel of a band in service needs a CAC
+again, it sends nothing and keeps the in-service state. The CAC then
+runs without the CAC TX block of the firmware. This happens after a
+radar event on the channel that the band did not detect, for example on
+another wiphy.
+
+Start the CAC also where a band in service moves to a CAC.
+
+Fixes: 3f3064486b1a ("mt76: mt7915: fix/rewrite the dfs state handling logic")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/mac.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 6526afc3..17aae1fc 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -2313,7 +2313,8 @@ int mt7915_dfs_init_radar_detector(struct mt7915_phy *phy)
+ 	if (dfs_state == MT_DFS_STATE_DISABLED)
+ 		goto stop;
+ 
+-	if (prev_state <= MT_DFS_STATE_DISABLED) {
++	if (prev_state <= MT_DFS_STATE_DISABLED ||
++	    dfs_state == MT_DFS_STATE_CAC) {
+ 		err = mt7915_dfs_init_radar_specs(phy);
+ 		if (err < 0)
+ 			return err;
+-- 
+2.53.0
+

@@ -1,0 +1,58 @@
+From 8096810dc5a18bdcd3735ea4312d3dcf877bb932 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 26 Nov 2026 19:23:10 +0100
+Subject: [PATCH] wifi: mt76: keep the Null frame of an AP on its AC queue
+
+Since commit 331e766e75d2 ("wifi: mt76: route nullfunc frames to
+PSD/ALTX queue"), every Null frame goes to the PSD queue, which the
+drivers with MT_DRV_HW_MGMT_TXQ map to ALTX. On mt7996 the firmware does
+not hold an ALTX frame for a station in power save. The inactivity poll
+of hostapd thus goes on air while the station dozes, gets no ACK, and
+hostapd disassociates the station.
+
+Keep the Null frame of an AP interface on its AC queue, so that the
+hardware buffers it until the station wakes. The Null frames of a
+station interface stay on the PSD queue, since the PM=1 frame before an
+off-channel period must leave at once.
+
+Fixes: 331e766e75d2 ("wifi: mt76: route nullfunc frames to PSD/ALTX queue")
+Link: https://patch.msgid.link/20261126182325.2516607-1-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ tx.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+diff --git a/tx.c b/tx.c
+index c2818330..668f34d3 100644
+--- a/tx.c
++++ b/tx.c
+@@ -623,6 +623,19 @@ void mt76_txq_schedule(struct mt76_phy *phy, enum mt76_txq_id qid)
+ }
+ EXPORT_SYMBOL_GPL(mt76_txq_schedule);
+ 
++static bool
++mt76_tx_ps_bufferable(struct sk_buff *skb)
++{
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++	struct ieee80211_vif *vif = info->control.vif;
++
++	if (ieee80211_is_any_nullfunc(hdr->frame_control))
++		return vif && vif->type == NL80211_IFTYPE_AP;
++
++	return ieee80211_is_bufferable_mmpdu(skb);
++}
++
+ static int
+ mt76_txq_schedule_pending_wcid(struct mt76_phy *phy, struct mt76_wcid *wcid,
+ 			       struct sk_buff_head *head)
+@@ -643,7 +656,7 @@ mt76_txq_schedule_pending_wcid(struct mt76_phy *phy, struct mt76_wcid *wcid,
+ 		    !(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+ 		    !ieee80211_is_data_present(hdr->frame_control) &&
+ 		    (!(wcid->tx_info & MT_WCID_TX_INFO_SET) ||
+-		     !ieee80211_is_bufferable_mmpdu(skb) ||
++		     !mt76_tx_ps_bufferable(skb) ||
+ 		     ieee80211_is_deauth(hdr->frame_control) ||
+ 		     ieee80211_is_disassoc(hdr->frame_control) ||
+ 		     head == &wcid->tx_offchannel))
+-- 
+2.53.0

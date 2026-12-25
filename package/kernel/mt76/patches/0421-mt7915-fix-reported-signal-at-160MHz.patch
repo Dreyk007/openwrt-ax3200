@@ -1,0 +1,35 @@
+From 1066c52deb3c411e64de71afbbe0cace64e92934 Mon Sep 17 00:00:00 2001
+From: Dylan Eskew <dylan.eskew@candelatech.com>
+Date: Thu, 17 Dec 2026 11:40:47 -0800
+Subject: [PATCH] wifi: mt76: mt7915: Fix reported signal at 160Mhz
+
+The mt7915 when operating at 160Mhz can only do 2x2 operation, however
+the signal would still be reported for 4 chains, causing the values for
+chains 3 and 4 to be useless (around -100dBm). Leave out chains 3 and 4
+of the reported signal if operating at 160Mhz bandwidth.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Signed-off-by: Dylan Eskew <dylan.eskew@candelatech.com>
+Link: https://patch.msgid.link/20261217194047.3917110-1-dylan.eskew@candelatech.com
+[nbd: keep the chainmask of the firmware commands, fix the Fixes tag]
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/mac.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 6d38b26069e2..ac455ec2d47b 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -457,6 +457,11 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 			status->enc_flags |= RX_ENC_FLAG_LDPC;
+ 
+ 		status->chains = mt7915_band_chainmask(phy);
++		/* If the mt7915 is operating at 160Mhz BW, it's only operating at 2x2 */
++		if (is_mt7915(&dev->mt76) && (status->chains & 0x3) &&
++		    mphy->chandef.width >= NL80211_CHAN_WIDTH_80P80)
++			status->chains &= 0x3;
++
+ 		status->chain_signal[0] = to_rssi(MT_PRXV_RCPI0, v1);
+ 		status->chain_signal[1] = to_rssi(MT_PRXV_RCPI1, v1);
+ 		status->chain_signal[2] = to_rssi(MT_PRXV_RCPI2, v1);

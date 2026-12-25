@@ -1,0 +1,79 @@
+From 579bc2a2ac3f6f7d72a3fa4d5e612abc3821e672 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 11:15:36 +0100
+Subject: [PATCH] wifi: mt76: mt7915: decode the TWT Flow field of a TWT
+ teardown
+
+mac80211 passes the TWT Flow field of a received TWT Teardown frame to
+.twt_teardown_request, and mt7915_twt_teardown_request() uses the whole
+field as the flow index. The field also holds the Negotiation Type and
+the Teardown All TWT bit, so a teardown with Teardown All TWT set, or of
+Negotiation Type 1, gives an index out of range. No agreement of the
+station ends, and the firmware keeps its service periods.
+
+Take the flow ID from its own bits, and end every agreement of the
+station when Teardown All TWT is set. Ignore a teardown of a broadcast
+Negotiation Type, as the setup path refuses those.
+
+Fixes: 3782b69d03e7 ("mt76: mt7915: introduce mt7915_mac_add_twt_setup routine")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+diff --git a/mt76_connac.h b/mt76_connac.h
+index 057c9cdb..420d2243 100644
+--- a/mt76_connac.h
++++ b/mt76_connac.h
+@@ -48,6 +48,11 @@ enum rx_pkt_type {
+ #define MT_TXD_LEN_MSDU_LAST		BIT(14)
+ #define MT_TXD_LEN_AMSDU_LAST		BIT(15)
+ 
++/* TWT Flow field of a TWT Teardown frame */
++#define MT_TWT_FLOW_ID			GENMASK(2, 0)
++#define MT_TWT_FLOW_NEG_TYPE_BCAST	BIT(6)
++#define MT_TWT_FLOW_TEARDOWN_ALL	BIT(7)
++
+ /* PCIE part */
+ #define PCIE_AER_UNC_STATUS_OFFSET  0x204
+ #define PCIE_AER_UNC_MASK_OFFSET    0x208
+@@ -324,6 +329,17 @@ static inline u8 mt76_connac_lmac_mapping(u8 ac)
+ 	return 3 - ac;
+ }
+ 
++static inline u8 mt76_connac_twt_teardown_mask(u8 flow)
++{
++	if (flow & MT_TWT_FLOW_TEARDOWN_ALL)
++		return GENMASK(7, 0);
++
++	if (flow & MT_TWT_FLOW_NEG_TYPE_BCAST)
++		return 0;
++
++	return BIT(FIELD_GET(MT_TWT_FLOW_ID, flow));
++}
++
+ static inline void *
+ mt76_connac_txwi_to_txp(struct mt76_dev *dev, struct mt76_txwi_cache *t)
+ {
+diff --git a/mt7915/main.c b/mt7915/main.c
+index dc08aff0..c716ba6f 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1827,13 +1827,18 @@ void mt7915_get_et_stats(struct ieee80211_hw *hw,
+ static void
+ mt7915_twt_teardown_request(struct ieee80211_hw *hw,
+ 			    struct ieee80211_sta *sta,
+-			    u8 flowid)
++			    u8 flow)
+ {
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
++	u8 mask = mt76_connac_twt_teardown_mask(flow);
+ 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
++	int i;
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+-	mt7915_mac_twt_teardown_flow(dev, msta, flowid);
++	for (i = 0; i < ARRAY_SIZE(msta->twt.flow); i++) {
++		if (mask & BIT(i))
++			mt7915_mac_twt_teardown_flow(dev, msta, i);
++	}
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
+ 

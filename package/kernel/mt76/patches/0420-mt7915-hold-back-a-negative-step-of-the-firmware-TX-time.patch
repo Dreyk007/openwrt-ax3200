@@ -1,0 +1,37 @@
+From 1d23a8aff5f437689b930f6a6b5f99cc64b0ef5f Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 12:36:55 +0100
+Subject: [PATCH] wifi: mt76: mt7915: hold back a negative step of the firmware
+ TX time
+
+The firmware subtracts the spatial reuse TX time from each read of the
+TX airtime counter in 32 bits, and adds the result to its 64-bit sum as
+an unsigned value. Where the spatial reuse TX time is the larger one,
+the sum steps forward by 2^32 less the difference instead of back by
+the difference. mt7915_mcu_get_chan_mib_info() adds this step to cc_tx
+and cc_busy, so the survey of the channel reports far more TX and busy
+time than active time from then on.
+
+Take the difference of the TX time as a signed 32-bit value. Keep the
+last value while the difference is negative, so that later reads
+absorb the step back and the survey times do not go down.
+
+Fixes: 654300281196 ("mt76: mt7915: use mt7915_mcu_get_mib_info() to get survey data")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index f564320a..4f7eeef0 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -3740,6 +3740,8 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
+ 	if (chan_switch)
+ 		goto out;
+ 
++	cc_tx = state_ts->cc_tx + max_t(s32, cc_tx - state_ts->cc_tx, 0);
++
+ 	state->cc_tx += cc_tx - state_ts->cc_tx;
+ 	state->cc_bss_rx += __res_u64(2) - state_ts->cc_bss_rx;
+ 	state->cc_rx += __res_u64(2) + __res_u64(3) - state_ts->cc_rx;
+-- 
+2.53.0
+

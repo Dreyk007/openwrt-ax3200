@@ -1,0 +1,59 @@
+From a0276c978b8d2a2b91a4ff0349e3a19e932ee4c9 Mon Sep 17 00:00:00 2001
+From: Bryam Vargas <hexlabsecurity@proton.me>
+Date: Mon, 14 Dec 2026 11:57:52 -0500
+Subject: [PATCH] wifi: mt76: unregister the LED when ieee80211_register_hw()
+ fails
+
+mt76_register_device() and mt76_register_phy() register the LED class
+device before they call ieee80211_register_hw(). When that call fails,
+nothing unregisters the LED. The callers free the device without
+calling mt76_unregister_device(). If a later USB disconnect calls it,
+it returns early because MT76_STATE_REGISTERED is clear. The
+led_classdev lives in the phy, so it is still registered when the phy
+is freed. A later read of its sysfs files then uses the freed memory.
+
+Unregister the LED on that error path.
+
+Fixes: 36f7e2b2bb1d ("mt76: do not use devm API for led classdev")
+Fixes: 9e81c2c7b9af ("wifi: mt76: mt7915: enable per-phy led support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Bryam Vargas <hexlabsecurity@proton.me>
+Link: https://patch.msgid.link/20261214-b4-disp-5716648d-v1-1-1a1f97cb997e@proton.me
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mac80211.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/mac80211.c b/mac80211.c
+index a1ee6233..80470cdd 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -598,8 +598,11 @@ int mt76_register_phy(struct mt76_phy *phy, bool vht,
+ 
+ 	if ((void *)phy == phy->hw->priv) {
+ 		ret = ieee80211_register_hw(phy->hw);
+-		if (ret)
++		if (ret) {
++			if (IS_ENABLED(CONFIG_MT76_LEDS))
++				mt76_led_cleanup(phy);
+ 			return ret;
++		}
+ 	}
+ 
+ 	set_bit(MT76_STATE_REGISTERED, &phy->state);
+@@ -856,8 +859,11 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
+ 	}
+ 
+ 	ret = ieee80211_register_hw(hw);
+-	if (ret)
++	if (ret) {
++		if (IS_ENABLED(CONFIG_MT76_LEDS))
++			mt76_led_cleanup(phy);
+ 		return ret;
++	}
+ 
+ 	WARN_ON(mt76_worker_setup(hw, &dev->tx_worker, NULL, "tx"));
+ 	set_bit(MT76_STATE_REGISTERED, &phy->state);
+-- 
+2.53.0
+

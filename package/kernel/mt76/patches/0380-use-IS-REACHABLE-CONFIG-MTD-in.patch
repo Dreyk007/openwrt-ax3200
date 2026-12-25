@@ -1,0 +1,40 @@
+From 67c4a20a15f1af93ae10ceac78f0df4ce5d570fe Mon Sep 17 00:00:00 2001
+From: Pengpeng Hou <hppiscas@163.com>
+Date: Fri, 4 Dec 2026 10:27:05 +0800
+Subject: [PATCH] wifi: mt76: use IS_REACHABLE(CONFIG_MTD) in
+ mt76_get_of_data_from_mtd()
+
+mt76 skips the MTD source for EEPROM data if MTD is modular, including
+when the consuming driver is a module. A board describing its EEPROM in
+an MTD partition then cannot use that lookup path.
+
+Keep supporting deployed device trees with mediatek,mtd-eeprom. Use
+IS_REACHABLE so built-in mt76 does not call into a module-only MTD
+provider. Leave the other EEPROM sources and their lookup order alone.
+
+The issue was found by our static-analysis tool and manually reviewed.
+
+Fixes: 17f1de56df05 ("mt76: add common code shared between multiple chipsets")
+Signed-off-by: Pengpeng Hou <hppiscas@163.com>
+Link: https://patch.msgid.link/179635122516.74470.14840558483174822411@163.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ eeprom.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/eeprom.c b/eeprom.c
+index 254d252b..01bd5956 100644
+--- a/eeprom.c
++++ b/eeprom.c
+@@ -37,7 +37,7 @@ static int mt76_get_of_eeprom_data(struct mt76_dev *dev, void *eep, int len)
+ 
+ int mt76_get_of_data_from_mtd(struct mt76_dev *dev, void *eep, int offset, int len)
+ {
+-#ifdef CONFIG_MTD
++#if IS_REACHABLE(CONFIG_MTD)
+ 	struct device_node *np = dev->dev->of_node;
+ 	struct mtd_info *mtd;
+ 	const __be32 *list;
+-- 
+2.53.0
+

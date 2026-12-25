@@ -1,0 +1,35 @@
+From c93480078e951d92eb2a595db2f4ca143759de89 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 12 Dec 2026 21:57:34 +0100
+Subject: [PATCH] wifi: mt76: connac: release patch semaphore on timeout
+
+If the reply to the PATCH_SEM_CONTROL request is lost, the rom may still
+have granted the semaphore. Each later attempt to get it then fails with
+PATCH_NOT_DL_SEM_FAIL, and the patch download never succeeds.
+
+Release the semaphore on timeout, so that the next attempt can get it
+again.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Fixes: 1c099ab44727 ("mt76: mt7921: add MCU support")
+Link: https://patch.msgid.link/20261212205738.3482172-14-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/mt76_connac_mcu.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/mt76_connac_mcu.c b/mt76_connac_mcu.c
+index 5f535bb7244a..f60d73165e63 100644
+--- a/mt76_connac_mcu.c
++++ b/mt76_connac_mcu.c
+@@ -3425,6 +3425,10 @@ int mt76_connac2_load_patch(struct mt76_dev *dev, const char *fw_name)
+ 		return 0;
+ 	case PATCH_NOT_DL_SEM_SUCCESS:
+ 		break;
++	case -ETIMEDOUT:
++		/* rom might have granted the semaphore anyway */
++		mt76_connac_mcu_patch_sem_ctrl(dev, false);
++		fallthrough;
+ 	default:
+ 		dev_err(dev->dev, "Failed to get patch semaphore\n");
+ 		return -EAGAIN;

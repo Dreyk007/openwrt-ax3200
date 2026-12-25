@@ -1,0 +1,49 @@
+From 29cc1ca0792621b85900a49a5b06240e536a4085 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 11 Dec 2026 20:55:19 -0800
+Subject: [PATCH] wifi: mt76: don't let frames with a bad FCS update station
+ state
+
+Frames with a bad FCS are only received while a monitor interface asks
+for them (FIF_FCSFAIL), and mt76_rx_poll_complete() passes them to
+mt76_check_sta() like any other frame. Even when the driver doesn't
+assign them to a station, mt76_check_sta() looks up the transmitter of
+a PS-Poll by its address. A corrupted frame that looks like a PS-Poll
+from an associated station thus updates its RSSI and inactivity counter,
+and in AP mode makes mac80211 release a buffered frame to it. Frames
+whose corrupted receiver address matches the device's also count as BSS
+airtime.
+
+None of the contents of such a frame can be trusted. Return early from
+mt76_check_sta() for them.
+
+Tested with an MT7612U AP, a BCM4331 station and a monitor interface on
+the AP that asks for frames with a bad FCS, under iperf3. Before, all
+bad-FCS frames went through the BSS airtime accounting, some through the
+PS-Poll lookup, and about 10% of the A-MPDUs were not charged to the
+station, because a subframe with a bad FCS came first. After, no bad-FCS
+frame got past the new check, every A-MPDU was charged to the station,
+and the monitor interface still received all of them.
+
+Fixes: d71ef28636e4 ("mt76: implement AP_LINK_PS")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20261212045527.1437149-3-rosenp@gmail.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/mac80211.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mac80211.c b/mac80211.c
+index 4e56de39979e..e8847bca711f 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1627,6 +1627,9 @@ mt76_check_sta(struct mt76_dev *dev, struct sk_buff *skb)
+ 	int signal;
+ 	bool ps;
+ 
++	if (status->flag & RX_FLAG_FAILED_FCS_CRC)
++		return;
++
+ 	hw = mt76_phy_hw(dev, status->phy_idx);
+ 	if (ieee80211_is_pspoll(hdr->frame_control) && !wcid &&
+ 	    !(status->flag & RX_FLAG_8023)) {

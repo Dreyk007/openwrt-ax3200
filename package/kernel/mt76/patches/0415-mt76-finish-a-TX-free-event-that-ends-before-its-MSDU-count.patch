@@ -1,0 +1,67 @@
+From 0794d9b9264ef1799d6e82ed3cdcd09a46caf791 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 13 Dec 2026 22:50:12 +0100
+Subject: [PATCH] wifi: mt76: finish a TX free event that ends before its MSDU
+ count
+
+mt7915_mac_tx_free(), mt7996_mac_tx_free() and mt7925_mac_tx_free()
+return when a TX free event ends before its MSDU count is reached. The
+frames of the tokens released up to that point are already on the
+local free list, which is then never consumed, and a TX wake that
+mt76_token_release() reported is dropped. The frames leak and the TX
+queues can stay blocked. Reported on MT7986 with WED as:
+
+  WARNING: CPU: 2 PID: 1107 at mt7915_mac_tx_free+0x200/0x260 [mt7915e]
+   mt7915_rx_check+0x2c/0xc4 [mt7915e]
+   mt76_dma_rx_poll+0x390/0x598 [mt76]
+
+Stop the walk at the end of the event and complete the entries read so
+far like those of a full event.
+
+Fixes: 2b685ba7d424 ("wifi: mt76: mt7915: fix bounds checking for tx-free-done command")
+Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
+Fixes: c948b5da6bbe ("wifi: mt76: mt7925: add Mediatek Wi-Fi7 driver for mt7925 chips")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index d082aad4..17711353 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -912,7 +912,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+ 		u8 i;
+ 
+ 		if (WARN_ON_ONCE((void *)cur_info >= end))
+-			return;
++			break;
+ 
+ 		/*
+ 		 * 1'b1: new wcid pair.
+diff --git a/mt7925/mac.c b/mt7925/mac.c
+index 30008c9e..328810b1 100644
+--- a/mt7925/mac.c
++++ b/mt7925/mac.c
+@@ -1480,7 +1480,7 @@ mt7925_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
+ 		u8 i;
+ 
+ 		if (WARN_ON_ONCE((void *)cur_info >= end))
+-			return;
++			break;
+ 		/* 1'b1: new wcid pair.
+ 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
+ 		 */
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 784d0f54..d845b64e 100644
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -1579,7 +1579,7 @@ mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
+ 		u8 i;
+ 
+ 		if (WARN_ON_ONCE((void *)cur_info >= end))
+-			return;
++			break;
+ 		/* 1'b1: new wcid pair.
+ 		 * 1'b0: msdu_id with the same 'wcid pair' as above.
+ 		 */
+-- 
+2.53.0
+

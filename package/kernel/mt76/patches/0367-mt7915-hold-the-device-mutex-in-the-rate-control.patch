@@ -1,0 +1,48 @@
+From 7cd810f7ff5396025290a38edc92dad5752e27c7 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 24 Nov 2026 09:42:59 +0100
+Subject: [PATCH] wifi: mt76: mt7915: hold the device mutex in the rate control
+ work
+
+mt7915_mac_sta_rc_work() sends its rate control and SMPS updates
+without dev->mt76.mutex. The L1 SER work holds the mutex while
+MT76_MCU_RESET keeps commands from the firmware. The rate control work
+can still run in that window, so its update does not reach the
+firmware.
+
+Hold the mutex across the updates, as mt7996_mac_sta_rc_work() does.
+The work then waits for the end of the L1 SER.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261124084309.1981968-10-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/mac.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index f7cbeab3..f3468bb6 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -2009,6 +2009,8 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
+ 	u32 changed;
+ 	LIST_HEAD(list);
+ 
++	mutex_lock(&dev->mt76.mutex);
++
+ 	spin_lock_bh(&dev->mt76.sta_poll_lock);
+ 	list_splice_init(&dev->sta_rc_list, &list);
+ 
+@@ -2034,6 +2036,8 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
+ 	}
+ 
+ 	spin_unlock_bh(&dev->mt76.sta_poll_lock);
++
++	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
+ void mt7915_mac_work(struct work_struct *work)
+-- 
+2.53.0
+

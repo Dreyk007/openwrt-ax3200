@@ -1,0 +1,63 @@
+From d37a2f86bdc5e37930609f633e15df3b6a7b5bf3 Mon Sep 17 00:00:00 2001
+From: YuanZhe Liu <25031212351@stu.xidian.edu.cn>
+Date: Mon, 16 Nov 2026 19:50:28 +0800
+Subject: [PATCH] wifi: mt76: mt7615: fix NULL pointer dereference in
+ mt7615_get_status_freq_info
+
+Since commit 0e544cb59c9a ("mt76: mt7615: rework rx phy index
+handling"), mt7615_mac_fill_rx() reads mphy->chandef.chan before it
+checks MT76_STATE_RUNNING. The RX path runs as soon as
+MT76_STATE_INITIALIZED is set during hardware init, but the channel is
+only set later, by mt76_register_device() and mt76_register_phy(). A
+frame received in that window makes mt7615_get_status_freq_info()
+dereference a NULL channel:
+
+  general protection fault, probably for non-canonical address
+  0xdffffc0000000000
+  RIP: mt7615_get_status_freq_info
+  Call Trace:
+   mt7615_mac_fill_rx
+   mt7615_queue_rx_skb
+
+Check MT76_STATE_RUNNING before the channel lookup again. A running phy
+is registered, so its channel is set.
+
+Fixes: 0e544cb59c9a ("mt76: mt7615: rework rx phy index handling")
+Cc: stable@vger.kernel.org
+Co-developed-by: Bin Yu <byu@xidian.edu.cn>
+Signed-off-by: Bin Yu <byu@xidian.edu.cn>
+Co-developed-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: YuanZhe Liu <25031212351@stu.xidian.edu.cn>
+Link: https://patch.msgid.link/20261116115028.2766-3-25031212351@stu.xidian.edu.cn
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7615/mac.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/mt7615/mac.c b/mt7615/mac.c
+index 68f03b7f..7e3705ca 100644
+--- a/mt7615/mac.c
++++ b/mt7615/mac.c
+@@ -508,15 +508,15 @@ static int mt7615_mac_fill_rx(struct mt7615_dev *dev, struct sk_buff *skb)
+ 	if (!mt7615_firmware_offload(dev) && chfreq != phy->chfreq)
+ 		return -EINVAL;
+ 
++	if (!test_bit(MT76_STATE_RUNNING, &mphy->state))
++		return -EINVAL;
++
+ 	mt7615_get_status_freq_info(dev, mphy, status, chfreq);
+ 	if (status->band == NL80211_BAND_5GHZ)
+ 		sband = &mphy->sband_5g.sband;
+ 	else
+ 		sband = &mphy->sband_2g.sband;
+ 
+-	if (!test_bit(MT76_STATE_RUNNING, &mphy->state))
+-		return -EINVAL;
+-
+ 	if (!sband->channels)
+ 		return -EINVAL;
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,115 @@
+From edd95e01dfaa2e02ecc740cc5b65fda2338fff4a Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 12 Dec 2026 21:57:32 +0100
+Subject: [PATCH] wifi: mt76: keep skipped txqs scheduled while off-channel
+
+mt76_txq_schedule_list() skips a txq from ieee80211_next_txq() while
+the phy is off-channel, and does not return it. The txq stays off the
+mac80211 schedule until a new frame arrives for it, so its frames stay
+queued after the scan. A station loses its traffic for seconds after
+each off-channel scan.
+
+Return the txqs of the phy to the schedule when it goes back to its
+operating channel. They cannot be returned when they are skipped: with
+airtime fairness, ieee80211_return_txq() puts a txq with frames back at
+the head of the schedule, and the round ends there before it reaches
+the txqs of the other radios of the wiphy.
+
+Fixes: 716cc146d580 ("wifi: mt76: add multi-radio support to tx scheduling")
+Link: https://github.com/openwrt/mt76/issues/1144
+Link: https://patch.msgid.link/20261212205738.3482172-12-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mac80211.c |  7 ++++
+ mt76.h     |  1 +
+ tx.c       | 41 +++++++++++++++++++
+ 3 files changed, 49 insertions(+)
+
+diff --git a/mac80211.c b/mac80211.c
+index e8847bca711f..bf74e8be128a 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1145,6 +1145,7 @@ EXPORT_SYMBOL_GPL(mt76_phy_chandef_set);
+ int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
+ 		       bool offchannel)
+ {
++	bool was_offchannel = phy->offchannel;
+ 	struct mt76_dev *dev = phy->dev;
+ 	int timeout = HZ / 5;
+ 	int ret;
+@@ -1172,6 +1173,12 @@ int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
+ 
+ 	ret = dev->drv->set_channel(phy);
+ 
++	/* The tx worker took the txqs of this phy off the schedule while
++	 * it was off-channel
++	 */
++	if (was_offchannel && !offchannel)
++		mt76_txq_return_all(phy);
++
+ 	clear_bit(MT76_RESET, &phy->state);
+ 	mt76_worker_enable(&dev->tx_worker);
+ 	mt76_worker_schedule(&dev->tx_worker);
+diff --git a/mt76.h b/mt76.h
+index 16e9f1a9014e..133f3a7ffd80 100644
+--- a/mt76.h
++++ b/mt76.h
+@@ -1547,6 +1547,7 @@ void mt76_stop_tx_queues(struct mt76_phy *phy, struct ieee80211_sta *sta,
+ void mt76_tx_check_agg_ssn(struct ieee80211_sta *sta, struct sk_buff *skb);
+ void mt76_txq_schedule(struct mt76_phy *phy, enum mt76_txq_id qid);
+ void mt76_txq_schedule_all(struct mt76_phy *phy);
++void mt76_txq_return_all(struct mt76_phy *phy);
+ void mt76_txq_schedule_pending(struct mt76_phy *phy);
+ void mt76_tx_worker_run(struct mt76_dev *dev);
+ void mt76_tx_worker(struct mt76_worker *w);
+diff --git a/tx.c b/tx.c
+index c448b0036855..04a4de04d573 100644
+--- a/tx.c
++++ b/tx.c
+@@ -733,6 +733,46 @@ void mt76_txq_schedule(struct mt76_phy *phy, enum mt76_txq_id qid)
+ }
+ EXPORT_SYMBOL_GPL(mt76_txq_schedule);
+ 
++static void
++mt76_txq_return_phy(struct mt76_phy *phy, struct ieee80211_txq *txq)
++{
++	struct mt76_txq *mtxq;
++	struct mt76_wcid *wcid;
++
++	if (!txq)
++		return;
++
++	mtxq = (struct mt76_txq *)txq->drv_priv;
++	wcid = __mt76_wcid_ptr(phy->dev, mtxq->wcid);
++	if (wcid && mt76_dev_phy(phy->dev, wcid->phy_idx) == phy)
++		ieee80211_return_txq(phy->hw, txq, false);
++}
++
++static void mt76_txq_return_sta(void *data, struct ieee80211_sta *sta)
++{
++	struct mt76_phy *phy = data;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(sta->txq); i++)
++		mt76_txq_return_phy(phy, sta->txq[i]);
++}
++
++static void
++mt76_txq_return_vif(void *data, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct mt76_phy *phy = data;
++
++	mt76_txq_return_phy(phy, vif->txq);
++}
++
++void mt76_txq_return_all(struct mt76_phy *phy)
++{
++	ieee80211_iterate_stations_atomic(phy->hw, mt76_txq_return_sta, phy);
++	ieee80211_iterate_active_interfaces_atomic(phy->hw,
++						   IEEE80211_IFACE_ITER_NORMAL,
++						   mt76_txq_return_vif, phy);
++}
++
+ static bool
+ mt76_tx_ps_bufferable(struct sk_buff *skb)
+ {

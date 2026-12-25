@@ -1,0 +1,48 @@
+From b53738b0965ce869eb6bb445571a13c94c3ffd02 Mon Sep 17 00:00:00 2001
+From: YuanZhe Liu <25031212351@stu.xidian.edu.cn>
+Date: Mon, 16 Nov 2026 19:50:27 +0800
+Subject: [PATCH] wifi: mt76: mt7615: fix out-of-bounds read in
+ mt7615_mac_add_txs
+
+mt7615_queue_rx_skb() walks the TXS entries up to skb->len, but that
+length only describes the whole packet. For RX skbs that are not fully
+linear, such as the ones built from the fragmented USB RX path,
+skb->data only covers skb_headlen(skb) bytes, so the loop advances past
+the skb head buffer and mt7615_mac_add_txs() reads outside of the
+allocated slab object:
+
+  BUG: KASAN: slab-out-of-bounds in mt7615_mac_add_txs+0x5c8/0x650
+  Read of size 4 at addr ffff888005097b40
+
+Bound the iteration by skb_headlen(skb) instead. Fully linear skbs keep
+the previous behaviour, since both lengths are equal there.
+
+Fixes: eb99cc95c3b6 ("mt76: mt7615: introduce mt7663u support")
+Cc: stable@vger.kernel.org
+Co-developed-by: Bin Yu <byu@xidian.edu.cn>
+Signed-off-by: Bin Yu <byu@xidian.edu.cn>
+Co-developed-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: YuanZhe Liu <25031212351@stu.xidian.edu.cn>
+Link: https://patch.msgid.link/20261116115028.2766-2-25031212351@stu.xidian.edu.cn
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7615/mac.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mt7615/mac.c b/mt7615/mac.c
+index 191259fa..68f03b7f 100644
+--- a/mt7615/mac.c
++++ b/mt7615/mac.c
+@@ -1630,7 +1630,7 @@ void mt7615_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ {
+ 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	__le32 *rxd = (__le32 *)skb->data;
+-	__le32 *end = (__le32 *)&skb->data[skb->len];
++	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
+ 	enum rx_pkt_type type;
+ 	u16 flag;
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,48 @@
+From 2ca4d4280cdd9e0bb88c8843b56b4f870f7a5fc8 Mon Sep 17 00:00:00 2001
+From: Eason Lai <eason.lai@mediatek.com>
+Date: Thu, 3 Dec 2026 15:48:11 +0800
+Subject: [PATCH] wifi: mt76: fix possible NULL access in mt76_tx
+
+mt76_tx() tests wcid for NULL before ieee80211_get_tx_rates(), but then
+dereferences it unconditionally to pick the pending queue and to check
+the WCID table. The test thus does not prevent a NULL pointer
+dereference.
+
+Warn and drop the frame if wcid is NULL.
+
+All callers in the current tree pass a valid wcid. Found by inspection.
+
+Co-developed-by: Anthony Liu <anthony.liu@mediatek.com>
+Signed-off-by: Anthony Liu <anthony.liu@mediatek.com>
+Signed-off-by: Eason Lai <eason.lai@mediatek.com>
+Link: https://patch.msgid.link/20261203074811.2168369-1-eason.lai@mediatek.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ tx.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/tx.c b/tx.c
+index bd5ad68a..683136f8 100644
+--- a/tx.c
++++ b/tx.c
+@@ -377,7 +377,7 @@ mt76_tx(struct mt76_phy *phy, struct ieee80211_sta *sta,
+ 	struct mt76_dev *dev = phy->dev;
+ 	struct sk_buff_head *head;
+ 
+-	if (mt76_testmode_enabled(phy)) {
++	if (WARN_ON_ONCE(!wcid) || mt76_testmode_enabled(phy)) {
+ 		ieee80211_free_txskb(phy->hw, skb);
+ 		return;
+ 	}
+@@ -385,7 +385,7 @@ mt76_tx(struct mt76_phy *phy, struct ieee80211_sta *sta,
+ 	if (WARN_ON(skb_get_queue_mapping(skb) >= MT_TXQ_PSD))
+ 		skb_set_queue_mapping(skb, MT_TXQ_BE);
+ 
+-	if (wcid && !(wcid->tx_info & MT_WCID_TX_INFO_SET))
++	if (!(wcid->tx_info & MT_WCID_TX_INFO_SET))
+ 		ieee80211_get_tx_rates(info->control.vif, sta, skb,
+ 				       info->control.rates, 1);
+ 
+-- 
+2.53.0
+

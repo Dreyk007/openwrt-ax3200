@@ -1,0 +1,80 @@
+From 57d177d36afa81afcc667bdbcfdff03b87f8673a Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 17:05:34 +0100
+Subject: [PATCH] wifi: mt76: clear the TX status fields left over from the
+ control data
+
+The status part of struct ieee80211_tx_info shares its union with the
+control part. mt76 passes a frame to ieee80211_tx_status_ext() with the
+status fields after the rates still holding info->control.vif and the
+fields around it, since the TX status handlers write only the A-MPDU
+lengths and the rates. mac80211 reads that data as status flags, ACK
+signal and airtime, so a frame with a TX status request can report an
+invalid ACK signal to user space and to the station statistics.
+
+Clear the status fields between the rates and the driver data before a
+TX status handler fills them, and before a frame without a TX status
+report is completed.
+
+Fixes: 88046b2c9f6d ("mt76: add support for reporting tx status with skb")
+Fixes: 0fe88644c060 ("mt76: improve tx status codepath")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ tx.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/tx.c b/tx.c
+index 30cf33bc..ed073b98 100644
+--- a/tx.c
++++ b/tx.c
+@@ -87,6 +87,19 @@ mt76_tx_status_unlock(struct mt76_dev *dev, struct sk_buff_head *list)
+ }
+ EXPORT_SYMBOL_GPL(mt76_tx_status_unlock);
+ 
++/* Keep status.rates, which overlays the control.rates that TX status
++ * handlers read, and status_driver_data, which holds struct mt76_tx_cb.
++ */
++static void
++mt76_tx_status_clear(struct sk_buff *skb)
++{
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++	size_t start = offsetofend(typeof(info->status), rates);
++	size_t end = offsetof(typeof(info->status), status_driver_data);
++
++	memset((u8 *)&info->status + start, 0, end - start);
++}
++
+ static void
+ __mt76_tx_status_skb_done(struct mt76_dev *dev, struct sk_buff *skb, u8 flags,
+ 			  struct sk_buff_head *list)
+@@ -185,8 +198,10 @@ mt76_tx_status_skb_get(struct mt76_dev *dev, struct mt76_wcid *wcid, int pktid,
+ 	lockdep_assert_held(&dev->status_lock);
+ 
+ 	skb = idr_remove(&wcid->pktid, pktid);
+-	if (skb)
++	if (skb) {
++		mt76_tx_status_clear(skb);
+ 		goto out;
++	}
+ 
+ 	/* look for stale entries in the wcid idr queue */
+ 	idr_for_each_entry(&wcid->pktid, skb, id) {
+@@ -214,6 +229,7 @@ mt76_tx_status_skb_get(struct mt76_dev *dev, struct mt76_wcid *wcid, int pktid,
+ 		 * and stop waiting for TXS callback.
+ 		 */
+ 		idr_remove(&wcid->pktid, cb->pktid);
++		mt76_tx_status_clear(skb);
+ 		__mt76_tx_status_skb_done(dev, skb, MT_TX_CB_TXS_FAILED |
+ 						    MT_TX_CB_TXS_DONE, list);
+ 	}
+@@ -335,6 +351,7 @@ void __mt76_tx_complete_skb(struct mt76_dev *dev, u16 wcid_idx, struct sk_buff *
+ 	if (cb->pktid < MT_PACKET_ID_FIRST) {
+ 		struct ieee80211_rate_status rs = {};
+ 
++		mt76_tx_status_clear(skb);
+ 		hw = mt76_tx_status_get_hw(dev, skb);
+ 		status.sta = wcid_to_sta(wcid);
+ 		if (status.sta && (wcid->rate.flags || wcid->rate.legacy)) {
+-- 
+2.53.0
+

@@ -1,0 +1,98 @@
+From 9ecc1b12d7b0eb5162f94fda8f495271fd1b1b1e Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 24 Oct 2026 09:19:22 +0200
+Subject: [PATCH] wifi: mt76: connac: validate the RAM firmware region table
+
+mt76_connac2_load_ram() and mt76_connac3_load_phy_ram() only check that
+the firmware image holds the trailer. The region table in front of the
+trailer and the region lengths come from the image and are not checked
+against its size. A malformed image makes the driver read past the
+image and send that data to the device.
+
+Add mt76_connac2_fw_check(), which checks that the region table and the
+sum of the region lengths fit in the image, and reject an image that
+fails it.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Fixes: 1c099ab44727 ("mt76: mt7921: add MCU support")
+Fixes: 4f8ded4d5f0e ("wifi: mt76: mt7925: add MT7928 FWDL support")
+Link: https://patch.msgid.link/20261024071927.2279668-6-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+diff --git a/mt76_connac_mcu.c b/mt76_connac_mcu.c
+index 19b8abe0..83e55f39 100644
+--- a/mt76_connac_mcu.c
++++ b/mt76_connac_mcu.c
+@@ -3016,6 +3016,39 @@ next:
+ 	return mt76_connac_mcu_start_firmware(dev, override, option);
+ }
+ 
++int mt76_connac2_fw_check(const struct firmware *fw, size_t *data_len)
++{
++	const struct mt76_connac2_fw_region *region;
++	const struct mt76_connac2_fw_trailer *hdr;
++	size_t avail, len = 0;
++	int i;
++
++	if (!fw || !fw->data || fw->size < sizeof(*hdr))
++		return -EINVAL;
++
++	hdr = (const void *)(fw->data + fw->size - sizeof(*hdr));
++	avail = fw->size - sizeof(*hdr);
++	if (hdr->n_region > avail / sizeof(*region))
++		return -EINVAL;
++
++	avail -= hdr->n_region * sizeof(*region);
++	region = (const void *)(fw->data + avail);
++	for (i = 0; i < hdr->n_region; i++) {
++		u32 region_len = le32_to_cpu(region[i].len);
++
++		if (region_len > avail - len)
++			return -EINVAL;
++
++		len += region_len;
++	}
++
++	if (data_len)
++		*data_len = len;
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt76_connac2_fw_check);
++
+ int mt76_connac2_load_ram(struct mt76_dev *dev, const char *fw_wm,
+ 			  const char *fw_wa)
+ {
+@@ -3027,7 +3060,7 @@ int mt76_connac2_load_ram(struct mt76_dev *dev, const char *fw_wm,
+ 	if (ret)
+ 		return ret;
+ 
+-	if (!fw || !fw->data || fw->size < sizeof(*hdr)) {
++	if (mt76_connac2_fw_check(fw, NULL)) {
+ 		dev_err(dev->dev, "Invalid firmware\n");
+ 		ret = -EINVAL;
+ 		goto out;
+@@ -3056,7 +3089,7 @@ int mt76_connac2_load_ram(struct mt76_dev *dev, const char *fw_wm,
+ 	if (ret)
+ 		return ret;
+ 
+-	if (!fw || !fw->data || fw->size < sizeof(*hdr)) {
++	if (mt76_connac2_fw_check(fw, NULL)) {
+ 		dev_err(dev->dev, "Invalid firmware\n");
+ 		ret = -EINVAL;
+ 		goto out;
+diff --git a/mt76_connac_mcu.h b/mt76_connac_mcu.h
+index 457d2ab9..9b4ca750 100644
+--- a/mt76_connac_mcu.h
++++ b/mt76_connac_mcu.h
+@@ -2073,6 +2073,8 @@ int mt76_connac_mcu_del_wtbl_all(struct mt76_dev *dev);
+ int mt76_connac_mcu_rdd_cmd(struct mt76_dev *dev, int cmd, u8 index,
+ 			    u8 rx_sel, u8 val);
+ int mt76_connac_mcu_sta_wed_update(struct mt76_dev *dev, struct sk_buff *skb);
++struct firmware;
++int mt76_connac2_fw_check(const struct firmware *fw, size_t *data_len);
+ int mt76_connac2_load_ram(struct mt76_dev *dev, const char *fw_wm,
+ 			  const char *fw_wa);
+ struct firmware;
+-- 
+2.53.0

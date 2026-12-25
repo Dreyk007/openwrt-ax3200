@@ -1,0 +1,196 @@
+From 786d766303193e4ba809c0741654905866246e12 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 20 Nov 2026 18:44:59 +0100
+Subject: [PATCH] wifi: mt76: mt7915: keep the firmware log settings across a
+ reload
+
+mt7915_mcu_init_firmware() turns the WM and WA firmware log off after
+each firmware load, while dev->fw.debug_wm, dev->fw.debug_wa and
+dev->fw.debug_bin keep the debugfs settings. Since the full system reset
+loads the firmware again, a reset silently stops firmware logging, and
+the debugfs files still report it as enabled.
+
+Send the stored settings at each firmware load, and, where WM or WA
+logging is enabled, the other commands and register writes that the
+debugfs write sends. With logging off a load sends the same commands as
+before, so probe is unchanged.
+
+Fixes: 8a55712d124f ("wifi: mt76: mt7915: enable full system reset support")
+Link: https://patch.msgid.link/20261120174459.1657382-20-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/debugfs.c | 49 ++-----------------------------------
+ mt7915/mcu.c     | 63 ++++++++++++++++++++++++++++++++++++++++++++++--
+ mt7915/mt7915.h  |  1 +
+ 3 files changed, 64 insertions(+), 49 deletions(-)
+
+diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index fae2fbcd..14a800ba 100644
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -518,50 +518,11 @@ static int
+ mt7915_fw_debug_wm_set(void *data, u64 val)
+ {
+ 	struct mt7915_dev *dev = data;
+-	enum {
+-		DEBUG_TXCMD = 62,
+-		DEBUG_CMD_RPT_TX,
+-		DEBUG_CMD_RPT_TRIG,
+-		DEBUG_SPL,
+-		DEBUG_RPT_RX,
+-	} debug;
+-	bool tx, rx, en;
+ 	int ret;
+ 
+ 	dev->fw.debug_wm = val ? MCU_FW_LOG_TO_HOST : 0;
+ 
+-	if (dev->fw.debug_bin)
+-		val = 16;
+-	else
+-		val = dev->fw.debug_wm;
+-
+-	tx = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(1));
+-	rx = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(2));
+-	en = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(0));
+-
+-	ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WM, val);
+-	if (ret)
+-		goto out;
+-
+-	for (debug = DEBUG_TXCMD; debug <= DEBUG_RPT_RX; debug++) {
+-		if (debug == DEBUG_RPT_RX)
+-			val = en && rx;
+-		else
+-			val = en && tx;
+-
+-		ret = mt7915_mcu_fw_dbg_ctrl(dev, debug, val);
+-		if (ret)
+-			goto out;
+-	}
+-
+-	/* WM CPU info record control */
+-	mt76_clear(dev, MT_CPU_UTIL_CTRL, BIT(0));
+-	mt76_wr(dev, MT_DIC_CMD_REG_CMD, BIT(2) | BIT(13) |
+-		(dev->fw.debug_wm ? 0 : BIT(0)));
+-	mt76_wr(dev, MT_MCU_WM_CIRQ_IRQ_MASK_CLR_ADDR, BIT(5));
+-	mt76_wr(dev, MT_MCU_WM_CIRQ_IRQ_SOFT_ADDR, BIT(5));
+-
+-out:
++	ret = mt7915_mcu_fw_debug_set(dev, MCU_FW_LOG_WM, false);
+ 	if (ret)
+ 		dev->fw.debug_wm = 0;
+ 
+@@ -589,13 +550,7 @@ mt7915_fw_debug_wa_set(void *data, u64 val)
+ 
+ 	dev->fw.debug_wa = val ? MCU_FW_LOG_TO_HOST : 0;
+ 
+-	ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WA, dev->fw.debug_wa);
+-	if (ret)
+-		goto out;
+-
+-	ret = mt7915_mcu_wa_cmd(dev, MCU_WA_PARAM_CMD(SET),
+-				MCU_WA_PARAM_PDMA_RX, !!dev->fw.debug_wa, 0);
+-out:
++	ret = mt7915_mcu_fw_debug_set(dev, MCU_FW_LOG_WA, false);
+ 	if (ret)
+ 		dev->fw.debug_wa = 0;
+ 
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index 42f43c36..4cdab05f 100644
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -2228,6 +2228,65 @@ int mt7915_mcu_fw_dbg_ctrl(struct mt7915_dev *dev, u32 module, u8 level)
+ 				 sizeof(data), false);
+ }
+ 
++int mt7915_mcu_fw_debug_set(struct mt7915_dev *dev, u8 type, bool load)
++{
++	enum {
++		DEBUG_TXCMD = 62,
++		DEBUG_CMD_RPT_TX,
++		DEBUG_CMD_RPT_TRIG,
++		DEBUG_SPL,
++		DEBUG_RPT_RX,
++	} debug;
++	bool tx, rx, en;
++	u8 ctrl;
++	int ret;
++
++	if (type == MCU_FW_LOG_WA) {
++		ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WA,
++					       dev->fw.debug_wa);
++		if (ret || (load && !dev->fw.debug_wa))
++			return ret;
++
++		return mt7915_mcu_wa_cmd(dev, MCU_WA_PARAM_CMD(SET),
++					 MCU_WA_PARAM_PDMA_RX,
++					 !!dev->fw.debug_wa, 0);
++	}
++
++	if (dev->fw.debug_bin)
++		ctrl = 16;
++	else
++		ctrl = dev->fw.debug_wm;
++
++	tx = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(1));
++	rx = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(2));
++	en = dev->fw.debug_wm || (dev->fw.debug_bin & BIT(0));
++
++	ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WM, ctrl);
++	if (ret || (load && !en))
++		return ret;
++
++	for (debug = DEBUG_TXCMD; debug <= DEBUG_RPT_RX; debug++) {
++		u8 level;
++
++		if (debug == DEBUG_RPT_RX)
++			level = en && rx;
++		else
++			level = en && tx;
++
++		ret = mt7915_mcu_fw_dbg_ctrl(dev, debug, level);
++		if (ret)
++			return ret;
++	}
++
++	mt76_clear(dev, MT_CPU_UTIL_CTRL, BIT(0));
++	mt76_wr(dev, MT_DIC_CMD_REG_CMD, BIT(2) | BIT(13) |
++		(dev->fw.debug_wm ? 0 : BIT(0)));
++	mt76_wr(dev, MT_MCU_WM_CIRQ_IRQ_MASK_CLR_ADDR, BIT(5));
++	mt76_wr(dev, MT_MCU_WM_CIRQ_IRQ_SOFT_ADDR, BIT(5));
++
++	return 0;
++}
++
+ int mt7915_mcu_muru_debug_set(struct mt7915_dev *dev, bool enabled)
+ {
+ 	struct {
+@@ -2448,11 +2507,11 @@ int mt7915_mcu_init_firmware(struct mt7915_dev *dev)
+ 		return ret;
+ 
+ 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+-	ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WM, 0);
++	ret = mt7915_mcu_fw_debug_set(dev, MCU_FW_LOG_WM, true);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = mt7915_mcu_fw_log_2_host(dev, MCU_FW_LOG_WA, 0);
++	ret = mt7915_mcu_fw_debug_set(dev, MCU_FW_LOG_WA, true);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index bbaf9677..a678890a 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -579,6 +579,7 @@ int mt7915_mcu_rf_regval(struct mt7915_dev *dev, u32 regidx, u32 *val, bool set)
+ int mt7915_mcu_wa_cmd(struct mt7915_dev *dev, int cmd, u32 a1, u32 a2, u32 a3);
+ int mt7915_mcu_fw_log_2_host(struct mt7915_dev *dev, u8 type, u8 ctrl);
+ int mt7915_mcu_fw_dbg_ctrl(struct mt7915_dev *dev, u32 module, u8 level);
++int mt7915_mcu_fw_debug_set(struct mt7915_dev *dev, u8 type, bool load);
+ void mt7915_mcu_rx_event(struct mt7915_dev *dev, struct sk_buff *skb);
+ void mt7915_mcu_exit(struct mt7915_dev *dev);
+ 
+-- 
+2.53.0
+

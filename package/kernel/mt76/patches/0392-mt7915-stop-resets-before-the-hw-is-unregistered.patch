@@ -1,0 +1,136 @@
+From ea9165bbc199f83575e0fe84dee5be887b9c0871 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 26 Nov 2026 19:23:24 +0100
+Subject: [PATCH] wifi: mt76: mt7915: stop resets before the hw is unregistered
+
+recovery.hw_init_done stays set while mt7915_unregister_device() and
+the late error path of mt7915_register_device() unregister the hw. The
+MCU timeout path, the interrupt tasklet and debugfs can thus queue
+reset_work or dump_work after the cancel, for example on an MCU timeout
+in ieee80211_unregister_hw(). The work then runs from
+destroy_workqueue() in mt76_free_device() and calls
+ieee80211_restart_hw() on the unregistered hw.
+
+Clear the flag before the hw is unregistered, as
+mt7925e_unregister_device() does. Test the flag and queue the work
+under dev->mt76.lock, and set and clear it under the same lock, so that
+the cancels after the clear catch every queued work.
+
+Also make the recovery flags plain bools, since the reset work writes
+them without a lock and a bitfield write can undo another. In the error
+path, also cancel init_work, as mt7996_register_device() does, and wait
+for a reset or a dump queued before the error, since
+mt7915_stop_hardware() cancels neither.
+
+Fixes: 8a55712d124f ("wifi: mt76: mt7915: enable full system reset support")
+Fixes: 10f73bb3938f ("wifi: mt76: mt7915: reset the device after MCU timeout")
+Link: https://patch.msgid.link/20261126182325.2516607-15-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/init.c   | 14 +++++++++++++-
+ mt7915/mac.c    | 10 +++++++---
+ mt7915/mt7915.h |  6 +++---
+ 3 files changed, 23 insertions(+), 7 deletions(-)
+diff --git a/mt7915/init.c b/mt7915/init.c
+index f676eba6..2fc5888e 100644
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -1229,6 +1229,13 @@ static void mt7915_stop_hardware(struct mt7915_dev *dev)
+ 		mt7986_wmac_disable(dev);
+ }
+ 
++static void mt7915_set_hw_init_done(struct mt7915_dev *dev, bool done)
++{
++	spin_lock_bh(&dev->mt76.lock);
++	dev->recovery.hw_init_done = done;
++	spin_unlock_bh(&dev->mt76.lock);
++}
++
+ int mt7915_register_device(struct mt7915_dev *dev)
+ {
+ 	struct mt7915_phy *phy2;
+@@ -1280,7 +1287,7 @@ int mt7915_register_device(struct mt7915_dev *dev)
+ 
+ 	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
+ 
+-	dev->recovery.hw_init_done = true;
++	mt7915_set_hw_init_done(dev, true);
+ 
+ 	ret = mt7915_init_debugfs(&dev->phy);
+ 	if (ret)
+@@ -1293,6 +1300,10 @@ int mt7915_register_device(struct mt7915_dev *dev)
+ 	return 0;
+ 
+ unreg_ext_phy:
++	mt7915_set_hw_init_done(dev, false);
++	cancel_work_sync(&dev->init_work);
++	cancel_work_sync(&dev->dump_work);
++	cancel_work_sync(&dev->reset_work);
+ 	if (phy2) {
+ 		mt7915_unregister_ext_phy(dev);
+ 		phy2 = NULL;
+@@ -1311,6 +1322,7 @@ free_phy2:
+ 
+ void mt7915_unregister_device(struct mt7915_dev *dev)
+ {
++	mt7915_set_hw_init_done(dev, false);
+ 	cancel_work_sync(&dev->dump_work);
+ 	mt7915_unregister_ext_phy(dev);
+ 	mt7915_coredump_unregister(dev);
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 8694410f..6d6fab1f 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1702,11 +1702,13 @@ skip_coredump:
+ 
+ void mt7915_reset(struct mt7915_dev *dev)
+ {
++	spin_lock_bh(&dev->mt76.lock);
++
+ 	if (!dev->recovery.hw_init_done)
+-		return;
++		goto out;
+ 
+ 	if (dev->recovery.hw_full_reset)
+-		return;
++		goto out;
+ 
+ 	/* wm/wa exception: do full recovery */
+ 	if (READ_ONCE(dev->recovery.state) & MT_MCU_CMD_WDT_MASK) {
+@@ -1717,7 +1719,7 @@ void mt7915_reset(struct mt7915_dev *dev)
+ 
+ 		mt7915_irq_disable(dev, MT_INT_MCU_CMD);
+ 		queue_work(dev->mt76.wq, &dev->dump_work);
+-		return;
++		goto out;
+ 	}
+ 
+ 	if ((READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA)) {
+@@ -1727,6 +1729,8 @@ void mt7915_reset(struct mt7915_dev *dev)
+ 
+ 	queue_work(dev->mt76.wq, &dev->reset_work);
+ 	wake_up(&dev->reset_wait);
++out:
++	spin_unlock_bh(&dev->mt76.lock);
+ }
+ 
+ void mt7915_mac_update_stats(struct mt7915_phy *phy)
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index fff19284..ba7ce0ec 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -283,9 +283,9 @@ struct mt7915_dev {
+ 		u32 state;
+ 		u32 wa_reset_count;
+ 		u32 wm_reset_count;
+-		bool hw_full_reset:1;
+-		bool hw_init_done:1;
+-		bool restart:1;
++		bool hw_full_reset;
++		bool hw_init_done;
++		bool restart;
+ 	} recovery;
+ 
+ 	/* protects coredump data */
+-- 
+2.53.0

@@ -1,0 +1,47 @@
+From d33e3f3ef096e924ca44ee39f29a4cbb72789ba9 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 24 Nov 2026 09:42:54 +0100
+Subject: [PATCH] wifi: mt76: retry only an MCU command that reads
+
+mt76_mcu_skb_send_and_get_msg() sends a command again after its answer
+did not come in time. The firmware keeps no state per sequence number,
+so a command whose answer alone was lost runs twice. Not every command
+is safe to run twice. A second removal of a station record can clear
+the entry of another station.
+
+Retry only a command that is marked as a read. Any other command whose
+answer does not come goes to the timeout handling of the driver at
+once. As before, a driver gets the retry only with an
+mcu_skb_prepare_msg op. A command that changes state and loses its
+answer during the probe now fails the probe.
+
+Fixes: 3688c18b65ae ("wifi: mt76: mt7915: retry mcu messages")
+Link: https://patch.msgid.link/20261124084309.1981968-5-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mcu.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+diff --git a/mcu.c b/mcu.c
+index 7149b2f7..d74886fa 100644
+--- a/mcu.c
++++ b/mcu.c
+@@ -73,6 +73,7 @@ int mt76_mcu_skb_send_and_get_msg(struct mt76_dev *dev, struct sk_buff *skb,
+ 				  int cmd, bool wait_resp,
+ 				  struct sk_buff **ret_skb)
+ {
++	bool read = cmd & MT76_MCU_CMD_READ;
+ 	unsigned int retry = 0;
+ 	struct sk_buff *orig_skb = NULL;
+ 	unsigned long expires;
+@@ -115,7 +116,8 @@ retry:
+ 
+ 	do {
+ 		skb = mt76_mcu_get_response(dev, expires);
+-		if (!skb && !test_bit(MT76_MCU_RESET, &dev->phy.state) &&
++		if (!skb && read &&
++		    !test_bit(MT76_MCU_RESET, &dev->phy.state) &&
+ 		    orig_skb && retry++ < dev->mcu_ops->max_retry) {
+ 			dev_err(dev->dev, "Retry message %08x (seq %d)\n",
+ 				cmd, seq);
+-- 
+2.53.0

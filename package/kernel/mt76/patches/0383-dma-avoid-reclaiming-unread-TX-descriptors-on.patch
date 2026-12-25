@@ -1,0 +1,48 @@
+From 5f0c654cac77620c82a00925acd0502860294032 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Thu, 10 Dec 2026 17:49:26 -0800
+Subject: [PATCH] wifi: mt76: dma: avoid reclaiming unread TX descriptors on
+ reg error
+
+mt76_dma_tx_cleanup() reclaims descriptors until q->tail reaches the
+hardware DMA index. An out-of-range index, such as the ~0U read from a
+hung bus after a PCIe AER error, never matches q->tail, so the loop
+reclaims every queued descriptor, including live in-flight TX frames.
+mt76_dma_read_dma_idx() maps such an index to the -1 fallback, which is
+the flush sentinel and has the same effect.
+
+Pass q->tail as the non-flush fallback at both mt76_dma_read_dma_idx()
+call sites, so that an out-of-range index reclaims nothing, matching
+the RX path in mt76_dma_rx_process().
+
+Fixes: 17f1de56df05 ("mt76: add common code shared between multiple chipsets")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Link: https://patch.msgid.link/20261211014926.2957850-1-yyh94306@gmail.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/dma.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/dma.c b/dma.c
+index 3091400c2fdc..78a2c30ff5c5 100644
+--- a/dma.c
++++ b/dma.c
+@@ -432,7 +432,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
+ 	if (flush)
+ 		last = -1;
+ 	else
+-		last = mt76_dma_read_dma_idx(q, -1);
++		last = mt76_dma_read_dma_idx(q, q->tail);
+ 
+ 	while (q->queued > 0 && q->tail != last) {
+ 		mt76_dma_tx_cleanup_idx(dev, q, q->tail, &entry);
+@@ -445,7 +445,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
+ 		}
+ 
+ 		if (!flush && q->tail == last)
+-			last = mt76_dma_read_dma_idx(q, -1);
++			last = mt76_dma_read_dma_idx(q, q->tail);
+ 	}
+ 	spin_unlock_bh(&q->cleanup_lock);
+ 

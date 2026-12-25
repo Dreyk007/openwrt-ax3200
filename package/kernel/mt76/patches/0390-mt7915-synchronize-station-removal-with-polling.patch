@@ -1,0 +1,69 @@
+From 961baad4760d8cd3547df107a7be749b6043aa78 Mon Sep 17 00:00:00 2001
+From: Jaeyeong Lee <lee@jaeyeong.cc>
+Date: Sun, 13 Dec 2026 04:52:12 +0000
+Subject: [PATCH] wifi: mt76: mt7915: synchronize station removal with polling
+
+mt7915_mac_sta_poll() moves pending stations from sta_poll_list to a
+private list. It removes each station from the private list before
+dropping sta_poll_lock and continues to access its driver-private data.
+
+Station teardown can run after that list deletion. In that case,
+mt7915_mac_sta_remove() sees an empty poll_list and returns, allowing
+mac80211 to free the station while the poller still uses it.
+
+The synchronize_net() between the mac80211 station removal phases does
+not close this race because the poller can enter its RCU read-side
+critical section after that grace period.
+
+Enter the RCU section before detaching the global poll list, and wait for
+pre-existing pollers in mt7915_mac_sta_remove() before returning.
+
+The issue was found by static analysis.
+
+This race was reproduced as:
+
+  BUG: KASAN: slab-use-after-free in mt7915_mac_sta_poll
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jaeyeong Lee <lee@jaeyeong.cc>
+Link: https://patch.msgid.link/179713752576.2937128.6699460396531023766@jaeyeong.cc
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/mt7915/mac.c  | 4 ++--
+ drivers/net/wireless/mediatek/mt76/mt7915/main.c | 3 +++
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 20b2c6f98e9e..d6782197471f 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -102,12 +102,12 @@ static void mt7915_mac_sta_poll(struct mt7915_dev *dev)
+ 	LIST_HEAD(sta_poll_list);
+ 	int i;
+ 
++	rcu_read_lock();
++
+ 	spin_lock_bh(&dev->mt76.sta_poll_lock);
+ 	list_splice_init(&dev->mt76.sta_poll_list, &sta_poll_list);
+ 	spin_unlock_bh(&dev->mt76.sta_poll_lock);
+ 
+-	rcu_read_lock();
+-
+ 	while (true) {
+ 		bool clear = false;
+ 		u32 addr, val;
+diff --git a/mt7915/main.c b/mt7915/main.c
+index e604b82635e2..4bb3e86c85c7 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -899,6 +899,9 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+ 	if (!list_empty(&msta->rc_list))
+ 		list_del_init(&msta->rc_list);
+ 	spin_unlock_bh(&mdev->sta_poll_lock);
++
++	/* Wait for a poller that moved the station to its private list. */
++	synchronize_rcu();
+ }
+ 
+ static void mt7915_tx(struct ieee80211_hw *hw,

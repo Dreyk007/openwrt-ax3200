@@ -1,0 +1,43 @@
+From 3db623d705eebabd0745bad5716923fc7d81d93b Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 12 Dec 2026 21:57:27 +0100
+Subject: [PATCH] wifi: mt76: fix MTD reference leak in
+ mt76_get_of_data_from_mtd()
+
+mt76_get_of_data_from_mtd() checks the size of the mediatek,mtd-eeprom
+property after get_mtd_device_nm(), and returns on a short property
+without put_mtd_device(). The MTD device and its module reference leak.
+
+Check the property size before the MTD device is taken.
+
+Fixes: 17f1de56df05 ("mt76: add common code shared between multiple chipsets")
+Link: https://patch.msgid.link/20261212205738.3482172-7-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/eeprom.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/eeprom.c b/eeprom.c
+index be14c88755c1..2d490e3412cc 100644
+--- a/eeprom.c
++++ b/eeprom.c
+@@ -63,14 +63,14 @@ int mt76_get_of_data_from_mtd(struct mt76_dev *dev, void *eep, int offset, int l
+ 	if (!part)
+ 		part = np->name;
+ 
+-	mtd = get_mtd_device_nm(part);
+-	if (IS_ERR(mtd)) {
+-		ret =  PTR_ERR(mtd);
++	if (size <= sizeof(*list)) {
++		ret = -EINVAL;
+ 		goto out_put_node;
+ 	}
+ 
+-	if (size <= sizeof(*list)) {
+-		ret = -EINVAL;
++	mtd = get_mtd_device_nm(part);
++	if (IS_ERR(mtd)) {
++		ret =  PTR_ERR(mtd);
+ 		goto out_put_node;
+ 	}
+ 

@@ -1,0 +1,45 @@
+From 25e1dced9d5064e0322d41bd05033574692ba148 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 17:15:58 +0100
+Subject: [PATCH] wifi: mt76: mt7615: set BIP for the IGTK without reading the
+ key
+
+mt7615_mac_write_txwi() reads info->control.hw_key->cipher of a group
+addressed robust Management frame. Such a frame can wait on
+wcid->tx_pending or on the runtime PM queue until after mac80211
+removed its key and freed the key_conf, for example while the phy is
+off channel. The read is then a use after free.
+
+Decide on BIP without the key: set it for a group addressed robust
+Management frame with a key that is not sent to a station, except a
+group addressed privacy Action frame, which mac80211 protects with the
+GTK of a mesh. A frame sent to a station carries its pairwise key,
+which mac80211 also takes for a group addressed frame on a 4-address AP
+VLAN. The IGTK is the only other key such a frame can carry, and
+AES-CMAC is the only IGTK cipher that mt7615 offloads, so the TXD stays
+the same.
+
+Fixes: 2b8cdfb28d34 ("mt76: mt7615: wake device before pushing frames in mt7615_tx")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7615/mac.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/mt7615/mac.c b/mt7615/mac.c
+index 4dac42b0..c46f6648 100644
+--- a/mt7615/mac.c
++++ b/mt7615/mac.c
+@@ -788,8 +788,8 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
+ 	      FIELD_PREP(MT_TXD2_SUB_TYPE, fc_stype) |
+ 	      FIELD_PREP(MT_TXD2_MULTICAST, multicast);
+ 	if (key) {
+-		if (multicast && ieee80211_is_robust_mgmt_frame(skb) &&
+-		    key->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
++		if (multicast && !sta && ieee80211_is_robust_mgmt_frame(skb) &&
++		    !ieee80211_is_group_privacy_action(skb)) {
+ 			val |= MT_TXD2_BIP;
+ 			txwi[3] = 0;
+ 		} else {
+-- 
+2.53.0
+

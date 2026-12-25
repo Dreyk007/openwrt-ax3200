@@ -1,0 +1,190 @@
+From 4615704567ff5833b8bfe21e923ce18d5708b24c Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Thu, 10 Dec 2026 17:51:19 -0800
+Subject: [PATCH] wifi: mt76: widen TX MPDU and A-MSDU MIB counters to 64-bit
+ and fix PER
+
+tx_mpdu_attempts_cnt, tx_mpdu_success_cnt, tx_amsdu[], and tx_amsdu_cnt
+in struct mt76_mib_stats are 32-bit, so multiplying by 100 for percentage
+reporting overflows at ~42.95 million MPDUs/TXDs, well before the
+accumulators themselves wrap. In mt7996 debugfs tx_stats, Tx PER also
+reports 100% when attempts == 0 and truncates success * 100 / attempts
+before subtracting from 100, rounding every fractional loss upward.
+
+Widen those four cumulative fields to u64, switch mt7915_mac_update_stats()
+to the existing unsigned u32 val for MT_PLE_AMSDU_PACK_MSDU_CNT so bit-31
+samples cannot sign-extend into u64, update percentage calculations to
+div64_u64() across mt7915, mt792x, and mt7996 debugfs, compute mt7996 Tx
+PER from failed MPDUs with DIV64_U64_ROUND_CLOSEST() (clamping success to
+attempts), and print "N/A" when attempts == 0.
+
+Fixes: 37dd57554c35 ("mt76: mt7915: move tx amsdu stats in mib_stats")
+Fixes: fe041bee9c23 ("mt76: mt7921: move tx amsdu stats in mib_stats")
+Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Link: https://patch.msgid.link/20261211015120.2961638-2-yyh94306@gmail.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ drivers/net/wireless/mediatek/mt76/mt76.h     |  8 +++----
+ .../wireless/mediatek/mt76/mt7915/debugfs.c   |  8 ++++---
+ .../net/wireless/mediatek/mt76/mt7915/mac.c   |  6 ++---
+ .../wireless/mediatek/mt76/mt792x_debugfs.c   |  8 ++++---
+ .../wireless/mediatek/mt76/mt7996/debugfs.c   | 24 ++++++++++++-------
+ 5 files changed, 33 insertions(+), 21 deletions(-)
+
+diff --git a/mt76.h b/mt76.h
+index a5b604941508..9540f0028199 100644
+--- a/mt76.h
++++ b/mt76.h
+@@ -1115,8 +1115,8 @@ struct mt76_mib_stats {
+ 
+ 	u32 tx_ampdu_cnt;
+ 	u32 tx_stop_q_empty_cnt;
+-	u32 tx_mpdu_attempts_cnt;
+-	u32 tx_mpdu_success_cnt;
++	u64 tx_mpdu_attempts_cnt;
++	u64 tx_mpdu_success_cnt;
+ 	u32 tx_pkt_ebf_cnt;
+ 	u32 tx_pkt_ibf_cnt;
+ 
+@@ -1145,8 +1145,8 @@ struct mt76_mib_stats {
+ 	u32 rx_vec_queue_overflow_drop_cnt;
+ 	u32 rx_ba_cnt;
+ 
+-	u32 tx_amsdu[8];
+-	u32 tx_amsdu_cnt;
++	u64 tx_amsdu[8];
++	u64 tx_amsdu_cnt;
+ 
+ 	/* mcu_muru_stats */
+ 	u32 dl_cck_cnt;
+diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index 997e999bbe41..05207f63f94c 100644
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7915.h"
+ #include "eeprom.h"
+@@ -738,11 +739,12 @@ mt7915_tx_stats_show(struct seq_file *file, void *data)
+ 	/* Tx amsdu info */
+ 	seq_puts(file, "Tx MSDU statistics:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index d6782197471f..b9350ca5eb7a 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1931,9 +1931,9 @@ void mt7915_mac_update_stats(struct mt7915_phy *phy)
+ 	mib->tx_bf_rx_fb_nr_cnt += FIELD_GET(MT_ETBF_PAR_RPT0_FB_NR, cnt);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
+-		mib->tx_amsdu[i] += cnt;
+-		mib->tx_amsdu_cnt += cnt;
++		val = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
++		mib->tx_amsdu[i] += val;
++		mib->tx_amsdu_cnt += val;
+ 	}
+ 
+ 	if (is_mt7915(&dev->mt76)) {
+diff --git a/mt792x_debugfs.c b/mt792x_debugfs.c
+index 8eb62fc1092f..8035c217a653 100644
+--- a/mt792x_debugfs.c
++++ b/mt792x_debugfs.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2023 MediaTek Inc. */
+ 
++#include <linux/math64.h>
+ #include "mt792x.h"
+ 
+ static void
+@@ -49,11 +50,12 @@ int mt792x_tx_stats_show(struct seq_file *file, void *data)
+ 
+ 	seq_puts(file, "Tx MSDU stat:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 3fe8f12fd81a..c5bb9eacddb3 100644
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+ 
++#include <linux/math64.h>
+ #include <linux/relay.h>
+ #include "mt7996.h"
+ #include "eeprom.h"
+@@ -504,7 +505,7 @@ static void
+ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+-	u32 attempts, success, per;
++	u64 attempts, success;
+ 	int i;
+ 
+ 	mt7996_mac_update_stats(phy);
+@@ -512,21 +513,28 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
+ 
+ 	attempts = mib->tx_mpdu_attempts_cnt;
+ 	success = mib->tx_mpdu_success_cnt;
+-	per = attempts ? 100 - success * 100 / attempts : 100;
+-	seq_printf(file, "Tx attempts: %8u (MPDUs)\n", attempts);
+-	seq_printf(file, "Tx success: %8u (MPDUs)\n", success);
+-	seq_printf(file, "Tx PER: %u%%\n", per);
++	seq_printf(file, "Tx attempts: %8llu (MPDUs)\n", attempts);
++	seq_printf(file, "Tx success: %8llu (MPDUs)\n", success);
++	if (attempts) {
++		u64 failed = attempts - min(success, attempts);
++		u64 per = DIV64_U64_ROUND_CLOSEST(failed * 100, attempts);
++
++		seq_printf(file, "Tx PER: %llu%%\n", per);
++	} else {
++		seq_puts(file, "Tx PER: N/A\n");
++	}
+ 
+ 	mt7996_txbf_stat_read_phy(phy, file);
+ 
+ 	/* Tx amsdu info */
+ 	seq_puts(file, "Tx MSDU statistics:\n");
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8d ",
++		seq_printf(file, "AMSDU pack count of %d MSDU in TXD: %8llu ",
+ 			   i + 1, mib->tx_amsdu[i]);
+ 		if (mib->tx_amsdu_cnt)
+-			seq_printf(file, "(%3d%%)\n",
+-				   mib->tx_amsdu[i] * 100 / mib->tx_amsdu_cnt);
++			seq_printf(file, "(%3llu%%)\n",
++				   div64_u64(mib->tx_amsdu[i] * 100,
++					     mib->tx_amsdu_cnt));
+ 		else
+ 			seq_puts(file, "\n");
+ 	}

@@ -1,0 +1,98 @@
+From 62548d226ed4cbdd7d08fcce5b7a2d50a15fcad4 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 24 Nov 2026 09:43:00 +0100
+Subject: [PATCH] wifi: mt76: mt7915: hold the device mutex in the station and
+ regd updates
+
+The sta_set_4addr and sta_set_decap_offload ops and
+mt7915_regd_notifier() send their MCU commands without dev->mt76.mutex.
+The L1 SER work holds the mutex while MT76_MCU_RESET keeps commands from
+the firmware. An update in that window is thus lost: the header
+translation or the radar detector state.
+
+Hold the mutex across the updates, as mt7996 does in its station ops.
+mt7915_set_radar_background() already holds it for the background
+chain. The callers then wait for the end of the L1 SER.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Fixes: e151d71e503d ("mt76: mt7915: add encap offload for 4-address mode stations")
+Fixes: 90e3abf07c80 ("mt76: mt7915: add support for rx decapsulation offload")
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261124084309.1981968-11-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/init.c |  4 ++++
+ mt7915/main.c | 16 ++++++++++------
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+diff --git a/mt7915/init.c b/mt7915/init.c
+index 1a9681b1..f676eba6 100644
+--- a/mt7915/init.c
++++ b/mt7915/init.c
+@@ -342,6 +342,8 @@ mt7915_regd_notifier(struct wiphy *wiphy,
+ 	struct mt76_phy *mphy = hw->priv;
+ 	struct mt7915_phy *phy = mphy->priv;
+ 
++	mutex_lock(&dev->mt76.mutex);
++
+ 	memcpy(dev->mt76.alpha2, request->alpha2, sizeof(dev->mt76.alpha2));
+ 	dev->mt76.region = request->dfs_region;
+ 
+@@ -352,6 +354,8 @@ mt7915_regd_notifier(struct wiphy *wiphy,
+ 
+ 	mphy->dfs_state = MT_DFS_STATE_UNKNOWN;
+ 	mt7915_dfs_init_radar_detector(phy);
++
++	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
+ static void
+diff --git a/mt7915/main.c b/mt7915/main.c
+index e6dbdc67..17134e84 100644
+--- a/mt7915/main.c
++++ b/mt7915/main.c
+@@ -1422,6 +1422,8 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
+ 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+ 
++	mutex_lock(&dev->mt76.mutex);
++
+ 	if (enabled)
+ 		set_bit(MT_WCID_FLAG_4ADDR, &msta->wcid.flags);
+ 	else
+@@ -1430,10 +1432,10 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed) && enabled)
+ 		mt7915_sta_wed_set_4addr(dev, vif, sta);
+ 
+-	if (!msta->wcid.sta)
+-		return;
++	if (msta->wcid.sta)
++		mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
+ 
+-	mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
++	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
+ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
+@@ -1444,15 +1446,17 @@ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
+ 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+ 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
+ 
++	mutex_lock(&dev->mt76.mutex);
++
+ 	if (enabled)
+ 		set_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
+ 	else
+ 		clear_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
+ 
+-	if (!msta->wcid.sta)
+-		return;
++	if (msta->wcid.sta)
++		mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
+ 
+-	mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
++	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
+ static int mt7915_sta_set_txpwr(struct ieee80211_hw *hw,
+-- 
+2.53.0

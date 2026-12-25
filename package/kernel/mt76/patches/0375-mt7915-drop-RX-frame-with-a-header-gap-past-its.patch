@@ -1,0 +1,40 @@
+From b44e6b269c854bb9a9167843e1320f05aa888465 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 20:31:23 +0100
+Subject: [PATCH] wifi: mt76: mt7915: drop RX frame with a header gap past its
+ end
+
+mt7915_mac_fill_rx() does not check hdr_gap against the linear data of
+the skb. A frame of several DMA buffers is not linear, and the hardware
+sets the length of the first buffer. If hdr_gap is too large, skb_pull()
+hits the BUG() in __skb_pull(), or fails and leaves no headroom, so the
+__skb_push() in mt76_insert_ccmp_hdr() writes before skb->head.
+
+Drop the frame if hdr_gap is not within the linear data.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Cc: stable@vger.kernel.org
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261129193131.3367661-13-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7915/mac.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index ed480ad9..c013c9c4 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -472,6 +472,9 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+ 	}
+ 
+ 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
++	if (hdr_gap >= skb_headlen(skb))
++		return -EINVAL;
++
+ 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
+ 		struct ieee80211_vif *vif;
+ 		int err;
+-- 
+2.53.0
+
