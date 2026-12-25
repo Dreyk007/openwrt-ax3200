@@ -91,6 +91,23 @@ After the fix all three are counted to within 600 bytes (the PPE counts the 18 b
 
 **Decision:** patches `970` (since 2026-10-29 `736-06` of openwrt/openwrt#26107, unchanged) and `971` (see [UPGRADING.md](UPGRADING.md), checklist items 11–12). Drop `970` once the release carries #26107.
 
+### A client that changes the band during a download
+
+On R18 a download stopped when its client went from 5 to 2.4 GHz: only 16.4 MB of a 1.5 MB/s limited download arrived in 85 s (three of three runs with hardware offloading; without offloading it went on by itself in about 19 s). A download that went the other way, from 2.4 to 5 GHz, got its first 1 MB/s data after 15 s and stopped again until 23 s. The samples of `/sys/kernel/debug/ppe0/bind` show why for the 5 to 2.4 direction: the PPE entry of the download stays bound to the 5 GHz radio (the same `ib2`), its packet counter stands still, and the server's retransmissions keep the flow from expiring.
+
+OpenWrt main has two fixes, and a Wi-Fi client needs both:
+
+* `991` (main's `279704475c`, `09fe0f8140`): once a second the flowtable compares the bridge port of a flow with the bridge's address table and takes the flow down when the client is behind another port.
+* `992` with `package/kernel/mac80211/patches/subsys/007-…` (Linux `3ae37eafd366`, main's `d014acb494`): `991` knows the port only when the path of the flow ends at a network device. That is so for the 2.4 GHz radio. The 5 GHz radio (802.3 frame offload, WED) answers with `DEV_PATH_MTK_WDMA` instead, and 6.12 falls back to a flow through `br-lan` that has no port. Now its path ends at the radio's network device too. The PPE asks for the WED path of that device by itself, as before.
+
+A side effect of `992`: an offloaded flow of a 5 GHz client no longer passes `br-lan`, like those of wired and 2.4 GHz clients, so its uploads take the software fast path too and `br-lan` does not count them.
+
+Two things differ from main, so that kernel modules of the official 25.12 build still fit (section 2): `dev_fill_forward_path()` keeps its arguments and has a second form with a context, and the three new bits in `struct nf_flow_route` use free bits. The release number of the mac80211 package stays at 1 for the same reason: the official Wi-Fi drivers depend on it.
+
+The `roam` group of `tests/qemu/bench.sh` runs one download while a station changes between two simulated access points in `br-lan`. Without `991` the download stops. The simulated radios are like the 2.4 GHz one, and PPE and WED cannot be simulated, so `992` can only be checked on the router.
+
+On 2026-12-26 the same three pieces were on the router. In six 85 s downloads at 1.5 MB/s (three 5 -> 2.4 and three 2.4 -> 5), a laptop (Intel Wi-Fi 6; the 5 GHz signal was about -46 to -49 dBm) changed band once in each. All six continued: 130.6 to 132.1 MB arrived (R18, 5 to 2.4 GHz: 16.4 MB). In the 5 -> 2.4 direction, the old PPE entry of the download ended 3 to 9 s after the change and did not count on. Data at 1 MB/s or more was back 7 to 9 s after the start of the change in five cases and 15 s in one; the laptop itself needed 5 to 7 s to connect (9 s in that one), so the pause is the connection time plus 1 to 2 s, 6 s once. A 5 GHz upload no longer passed `br-lan`: 0 of 311 MB at 28 % CPU, against 291 of 302 MB at 34 % on R18. The `roam` group of the QEMU bench passed all nine checks. Method: `rx_bytes` of the laptop every 0.5 s, the PPE entry of the download port every 1 s, and the `rc=` lines of `nmcli` for the connection time.
+
 ## 4. Interface counters with hardware offloading
 
 The software counters of the network interfaces never see offloaded traffic. During a 210 MB download the `wan` counter grew by 0.1 MB, the switch port's hardware counter by 220 MB. A collectd `ethstat` graph of the hardware counter was a first workaround.

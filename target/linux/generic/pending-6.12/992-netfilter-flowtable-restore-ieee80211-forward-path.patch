@@ -1,0 +1,173 @@
+From 3ae37eafd36694bb2d3227f60ac98fbf602470a2 Mon Sep 17 00:00:00 2001
+From: Pablo Neira Ayuso <pablo@netfilter.org>
+Date: Wed, 23 Sep 2026 20:46:18 +0200
+Subject: [PATCH] netfilter: flowtable: restore ieee80211 forward path
+
+Before commit 871df5007eda ("netfilter: flowtable: bail out if forward
+path cannot be discovered"), there was a fallback to set up a forward
+path in case .ndo_fill_forward_path fails or DEV_PATH_MTK_WDMA was used.
+Such fallback was used by commit d787a3e38f01 ("mac80211: add support
+for .ndo_fill_forward_path").
+
+One possibility is to handle DEV_PATH_MTK_WDMA from the flowtable
+forward path discovery. However, this is only used internally by drivers
+to retrieve mtk_wdma information to set up hardware offload. Felix
+decided to use the .fill_forward_path interface for this purpose due to
+the lack of a better interface at that time.
+
+Add a new DEV_PATH_IEEE80211 path which is offered if the new ieee80211
+flag is set on in the struct net_device_path_ctx to restore the
+flowtable with a ieee80211 netdevice. Handle this new DEV_PATH_IEEE80211
+path just like DEV_PATH_ETHERNET and DEV_PATH_DSA, ie. this is the last
+netdevice in the stack.
+
+This new ieee80211 flag is implicitly unset for mtk_ppe and airoha which
+call dev_fill_forward_path() to retrieve a DEV_PATH_MTK_WDMA path.
+
+Fixes: 871df5007eda ("netfilter: flowtable: bail out if forward path cannot be discovered")
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+[adapted to 6.12: it still has the fallback, which leaves a flow to a Wi-Fi
+client without the bridge port, so 991 cannot see that the client has moved.
+The mac80211 part is a patch of package/kernel/mac80211. Instead of
+95133a416809 ("net: pass net_device_path_ctx to dev_fill_forward_path()")
+there is a second function, so that a module built for the official kernel
+finds the old one unchanged]
+---
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -841,6 +841,7 @@ enum net_device_path_type {
+ 	DEV_PATH_PPPOE,
+ 	DEV_PATH_DSA,
+ 	DEV_PATH_MTK_WDMA,
++	DEV_PATH_IEEE80211,
+ };
+ 
+ struct net_device_path {
+@@ -893,6 +894,8 @@ struct net_device_path_ctx {
+ 		u16		id;
+ 		__be16		proto;
+ 	} vlan[NET_DEVICE_PATH_VLAN_MAX];
++
++	bool			ieee80211;
+ };
+ 
+ enum tc_setup_type {
+@@ -3143,6 +3146,8 @@ void dev_remove_offload(struct packet_offload *po);
+ 
+ int dev_get_iflink(const struct net_device *dev);
+ int dev_fill_metadata_dst(struct net_device *dev, struct sk_buff *skb);
++int dev_fill_forward_path_ctx(struct net_device_path_ctx *ctx,
++			      struct net_device_path_stack *stack);
+ int dev_fill_forward_path(const struct net_device *dev, const u8 *daddr,
+ 			  struct net_device_path_stack *stack);
+ struct net_device *__dev_get_by_flags(struct net *net, unsigned short flags,
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -726,44 +726,53 @@ static struct net_device_path *dev_fwd_path(struct net_device_path_stack *stack)
+ 	return &stack->path[k];
+ }
+ 
+-int dev_fill_forward_path(const struct net_device *dev, const u8 *daddr,
+-			  struct net_device_path_stack *stack)
++int dev_fill_forward_path_ctx(struct net_device_path_ctx *ctx,
++			      struct net_device_path_stack *stack)
+ {
+ 	const struct net_device *last_dev;
+-	struct net_device_path_ctx ctx = {
+-		.dev	= dev,
+-	};
+ 	struct net_device_path *path;
+ 	int ret = 0;
+ 
+-	memcpy(ctx.daddr, daddr, sizeof(ctx.daddr));
+ 	stack->num_paths = 0;
+-	while (ctx.dev && ctx.dev->netdev_ops->ndo_fill_forward_path) {
+-		last_dev = ctx.dev;
++	while (ctx->dev && ctx->dev->netdev_ops->ndo_fill_forward_path) {
++		last_dev = ctx->dev;
+ 		path = dev_fwd_path(stack);
+ 		if (!path)
+ 			return -1;
+ 
+ 		memset(path, 0, sizeof(struct net_device_path));
+-		ret = ctx.dev->netdev_ops->ndo_fill_forward_path(&ctx, path);
++		ret = ctx->dev->netdev_ops->ndo_fill_forward_path(ctx, path);
+ 		if (ret < 0)
+ 			return -1;
+ 
+-		if (WARN_ON_ONCE(last_dev == ctx.dev))
++		if (WARN_ON_ONCE(last_dev == ctx->dev))
+ 			return -1;
+ 	}
+ 
+-	if (!ctx.dev)
++	if (!ctx->dev)
+ 		return ret;
+ 
+ 	path = dev_fwd_path(stack);
+ 	if (!path)
+ 		return -1;
+ 	path->type = DEV_PATH_ETHERNET;
+-	path->dev = ctx.dev;
++	path->dev = ctx->dev;
+ 
+ 	return ret;
+ }
++EXPORT_SYMBOL_GPL(dev_fill_forward_path_ctx);
++
++int dev_fill_forward_path(const struct net_device *dev, const u8 *daddr,
++			  struct net_device_path_stack *stack)
++{
++	struct net_device_path_ctx ctx = {
++		.dev	= dev,
++	};
++
++	memcpy(ctx.daddr, daddr, sizeof(ctx.daddr));
++
++	return dev_fill_forward_path_ctx(&ctx, stack);
++}
+ EXPORT_SYMBOL_GPL(dev_fill_forward_path);
+ 
+ /* must be called under rcu_read_lock(), as we dont take a reference */
+--- a/net/netfilter/nft_flow_offload.c
++++ b/net/netfilter/nft_flow_offload.c
+@@ -54,6 +54,10 @@ static int nft_dev_fill_forward_path(const struct nf_flow_route *route,
+ {
+ 	const void *daddr = &ct->tuplehash[!dir].tuple.src.u3;
+ 	struct net_device *dev = dst_cache->dev;
++	struct net_device_path_ctx ctx = {
++		.dev		= dev,
++		.ieee80211	= true,
++	};
+ 	struct neighbour *n;
+ 	u8 nud_state;
+ 
+@@ -74,7 +78,9 @@ static int nft_dev_fill_forward_path(const struct nf_flow_route *route,
+ 		return -1;
+ 
+ out:
+-	return dev_fill_forward_path(dev, ha, stack);
++	ether_addr_copy(ctx.daddr, ha);
++
++	return dev_fill_forward_path_ctx(&ctx, stack);
+ }
+ 
+ struct nft_forward_info {
+@@ -108,6 +114,7 @@ static void nft_dev_path_info(const struct net_device_path_stack *stack,
+ 		path = &stack->path[i];
+ 		switch (path->type) {
+ 		case DEV_PATH_ETHERNET:
++		case DEV_PATH_IEEE80211:
+ 		case DEV_PATH_DSA:
+ 		case DEV_PATH_VLAN:
+ 		case DEV_PATH_PPPOE:
+@@ -115,7 +122,8 @@ static void nft_dev_path_info(const struct net_device_path_stack *stack,
+ 			if (is_zero_ether_addr(info->h_source))
+ 				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
+ 
+-			if (path->type == DEV_PATH_ETHERNET)
++			if (path->type == DEV_PATH_ETHERNET ||
++			    path->type == DEV_PATH_IEEE80211)
+ 				break;
+ 			if (path->type == DEV_PATH_DSA) {
+ 				i = stack->num_paths;

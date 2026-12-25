@@ -43,7 +43,7 @@ GROUP_ROLE=0
 
 usage() {
     cat <<EOF
-Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,l2tp,doh,update,self,onoff,rollback,downgrade>]
+Usage: $0 [--official] [--shell] [--hook <file>] [--only <pppoe,wifi,roam,l2tp,doh,update,self,onoff,rollback,downgrade>]
           [--ui <minutes>] [--prev-image <file>] [--jobs <n>]
   --official   boot the official OpenWrt $VERSION armsr/armv8 image (sha256sums checked)
   --shell      open a shell in the LAN namespace after the tests; the router stays up
@@ -77,7 +77,7 @@ done
 
 for group in ${ONLY//,/ }; do
     case "$group" in
-        pppoe|wifi|l2tp|doh|update|self|onoff|rollback|downgrade) ;;
+        pppoe|wifi|roam|l2tp|doh|update|self|onoff|rollback|downgrade) ;;
         *) echo "Unknown group for --only: $group"; usage; exit 1 ;;
     esac
 done
@@ -161,13 +161,13 @@ GUEST_ID="${BENCH_GUEST:-0}"
 # results are merged below in serial order.
 group_weight() {
     case "$1" in
-        pppoe) echo 100 ;; wifi) echo 30 ;; l2tp) echo 35 ;;
+        pppoe) echo 100 ;; wifi) echo 30 ;; roam) echo 90 ;; l2tp) echo 35 ;;
         self) echo 540 ;; onoff) echo 320 ;; rollback) echo 600 ;; *) echo 100 ;;
     esac
 }
 
 parallel_plan() {
-    local -a all=(pppoe wifi l2tp doh update self onoff rollback downgrade)
+    local -a all=(pppoe wifi roam l2tp doh update self onoff rollback downgrade)
     local -a chain=() rest=() elig=() loads=()
     local g i n="$JOBS" best bestload
     PP_ROLE=()
@@ -274,7 +274,7 @@ run_parallel_parent() {
     fails="$(python3 - "$W_ROOT" "$n" "$USER_ONLY" "$RUN_START" <<'PY'
 import os, re, sys, time
 root, n, user_only, run_start = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
-all_groups = ['pppoe', 'wifi', 'l2tp', 'doh', 'update', 'self', 'onoff', 'rollback', 'downgrade']
+all_groups = ['pppoe', 'wifi', 'roam', 'l2tp', 'doh', 'update', 'self', 'onoff', 'rollback', 'downgrade']
 selected = [g for g in all_groups if not user_only or g in user_only.split(',')]
 plan = {}
 for line in open(os.path.join(root, 'guest-plan.txt')):
@@ -296,6 +296,7 @@ section_group = {
     'The updater updates itself': 'self',
     'The off switch of build updates': 'onoff',
     'Rollback to earlier releases': 'rollback',
+    'Offloaded download of a client that changes the access point': 'roam',
 }
 def group_of(header):
     if header in section_group:
@@ -358,7 +359,7 @@ if 'Boot' not in base_blocks:
 for h in base_names:
     if h in base_blocks:
         out.extend(base_blocks[h])
-labels = {'pppoe': 'PPPoE', 'wifi': 'Wi-Fi', 'l2tp': 'L2TP', 'doh': 'DoH',
+labels = {'pppoe': 'PPPoE', 'wifi': 'Wi-Fi', 'roam': 'Roam', 'l2tp': 'L2TP', 'doh': 'DoH',
           'update': 'Update', 'self': 'Self', 'onoff': 'Onoff', 'downgrade': 'Downgrade'}
 assigned = {}
 for idx, p in plan.items():
@@ -1526,6 +1527,68 @@ test_wifi_group() {
     done
     check "a country that forbids channel 36 starts on an allowed channel, within the channel list (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration, each applied late by the kernel" wifi_channel_fallback
     group_done Wi-Fi
+}
+
+# --- A client that changes the access point: two hwsim access points in br-lan and a station with one
+# MAC address, during one routed download. With the router's setting for hardware offloading the ports
+# of br-lan are in the flowtable, here without hardware behind them. The flow leaves through the access
+# point itself and has to be taken down when the bridge sees the client at the other one (kernel patch
+# 991): without that the download keeps going to the one that the client has left. hwsim is like the
+# 2.4 GHz radio here. The 5 GHz radio also needs 992, for the path that WED takes: only the router can
+# show that. The [OFFLOAD] mark of the connection is no use after a change: 989, which keeps it, is not
+# in this kernel.
+roam_past_bridge() { # over 2 s: the station receives, and the bridge interface sends next to nothing
+    # shellcheck disable=SC2046
+    set -- $(r 'sh /tmp/roam-guest.sh counters; sleep 2; sh /tmp/roam-guest.sh counters')
+    [ "$#" -eq 4 ] || { echo "no counters: $*"; return 1; }
+    [ $(($3 - $1)) -gt 1000000 ] && [ $((($4 - $2) * 10)) -lt $(($3 - $1)) ] ||
+        { echo "in 2 s the station received $(($3 - $1)) bytes, br-lan sent $(($4 - $2))"; return 1; }
+}
+roam_change() { # <ssid> <MHz>: seconds from the association until 1 MB has arrived, at most 15
+    r "sh /tmp/roam-guest.sh go $1 $2 || exit 1
+       a=\$(sh /tmp/roam-guest.sh counters); a=\${a% *}; t=0
+       while [ \$t -lt 15 ]; do
+           sleep 1; t=\$((t + 1)); b=\$(sh /tmp/roam-guest.sh counters); b=\${b% *}
+           [ \$((b - a)) -gt 1000000 ] && { echo \"data after \$t s\"; exit 0; }
+       done
+       echo \"\$((b - a)) bytes in 15 s\"; exit 1" > "$W/roam-change.txt" 2>&1 ||
+        { cat "$W/roam-change.txt"; return 1; }
+}
+roam_cleanup() {
+    [ -f "$W/roam-server.pid" ] && kill "$(cat "$W/roam-server.pid")" 2>/dev/null
+    rm -f "$W/roam-server.pid"
+    r 'for p in $(pidof nc); do kill "$p"; done; sh /tmp/roam-guest.sh cleanup' >/dev/null 2>&1 || true
+}
+test_roam_group() {
+    local out i ssid mhz
+    group_start
+    section "Offloaded download of a client that changes the access point"
+    r 'cat > /tmp/roam-guest.sh' < tests/qemu/roam-guest.sh
+    if ! out="$(r 'sh /tmp/roam-guest.sh setup' 2>&1)"; then
+        result "FAIL  two hwsim access points in br-lan and a station start: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+        FAILS=$((FAILS + 1)); roam_cleanup; group_done Roam; return
+    fi
+    r 'uci set firewall.@defaults[0].flow_offloading=1; uci set firewall.@defaults[0].flow_offloading_hw=1
+       uci commit firewall; fw4 -q reload' >/dev/null 2>&1 || true
+    nsx wan python3 -c 'import socket
+s = socket.create_server(("198.18.0.1", 5202))
+c = s.accept()[0]
+while True:
+    c.sendall(bytes(65536))' >/dev/null 2>&1 &
+    echo "$!" > "$W/roam-server.pid"
+    sleep 1
+    r 'ip netns exec sta sh -c "sleep 600 | nc 198.18.0.1 5202 >/dev/null 2>&1 &" >/dev/null 2>&1 </dev/null' || true
+    wait_for 20 roam_past_bridge || true
+    check "an offloaded download to a Wi-Fi client leaves through its access point, not through br-lan" roam_past_bridge
+    for i in 1 2 3 4; do
+        if [ $((i % 2)) -eq 1 ]; then ssid=roam5 mhz=5180; else ssid=roam2 mhz=2412; fi
+        check "change $i, to $ssid: the same download goes on" roam_change "$ssid" "$mhz"
+        info "change $i: $(cat "$W/roam-change.txt")"
+        wait_for 10 roam_past_bridge || true
+        check "change $i, to $ssid: it is offloaded again" roam_past_bridge
+    done
+    roam_cleanup
+    group_done Roam
 }
 
 ppp_log() { r 'logread | grep -E "pppd|l2tp|xl2tpd|netifd: (wan|Interface .wan)" | tail -n 25'; }
@@ -5204,6 +5267,7 @@ fi
 if [ "$SOURCE" = local ]; then
     if group_selected pppoe; then test_pppoe_group; fi
     if group_selected wifi; then test_wifi_group; fi
+    if group_selected roam; then test_roam_group; fi
     if group_selected l2tp; then test_l2tp_group; fi
     if group_selected doh; then test_doh_group; fi
     if group_selected update; then test_update_group; fi
@@ -5217,7 +5281,7 @@ fi
 
 if [ "$GROUP_ROLE" = 1 ]; then
     last_group=""
-    for g in pppoe wifi l2tp doh update self onoff rollback downgrade; do
+    for g in pppoe wifi roam l2tp doh update self onoff rollback downgrade; do
         group_selected "$g" && last_group="$g"
     done
     section "Boot log summary"
