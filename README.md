@@ -244,7 +244,8 @@ The files of every change are listed in [UPGRADING.md](UPGRADING.md#12-this-buil
   * Larger conntrack table (`nf_conntrack_max=32768`) and adjusted TCP/UDP timeouts for P2P and gaming.
   * Global RFS socket flow table (`net.core.rps_sock_flow_entries=1024`). OpenWrt's packet steering only sets the per-queue flow count (`steering_flows`); without this table RFS stays inactive. It affects only traffic terminated on the router itself.
 * **Stealth firewall:** `input`/`forward` policies of the defaults and the `wan` zone are `DROP` instead of `REJECT`, plus `drop_invalid='1'`. SSH (`dropbear`) listens only on the LAN interface (`Interface='lan'`).
-* **LAN NTP server** (`system.ntp.enable_server='1'`).
+* **LAN NTP server** (`system.ntp.enable_server='1'`): devices at home can take the time from the router. The router announces it over DHCP to the devices that ask for a time server.
+* **The router's own clock:** besides OpenWrt's four time servers, which are set by name, the router also asks two by IP address (Cloudflare and Google). It has no battery-backed clock, so after a reboot its time can be months behind. Encrypted DNS does not work then, and no server can be found by name. A server with an IP address answers without DNS: the router corrects its clock, and DNS works again.
 * **`zram-swap` 120 MB with `lz4`** (`CONFIG_KERNEL_ZRAM_DEF_COMP_LZ4=y`) and `vm.swappiness=100`, `vm.page-cluster=0`, `vm.vfs_cache_pressure=50`.
 * **Services are restarted indefinitely** after crashes (procd `respawn_retry='0'`); `https-dns-proxy` tolerates WAN reconnects (`conn_loss_time='30'`).
 * **Fixes not in OpenWrt 25.12.7:**

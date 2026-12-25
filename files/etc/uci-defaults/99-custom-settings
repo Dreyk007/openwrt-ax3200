@@ -191,6 +191,46 @@ if [ "$(uci -q get ax3200.defaults.doh_providers)" != '1' ]; then
 	uci -q commit ax3200
 fi
 
+# Two time servers by address, once per configuration. The router has no battery-backed clock: it boots
+# with the date of the newest file in /etc, which can be months old. The DoH proxies then refuse the
+# providers' certificates as not yet valid, so no name resolves, those of the time servers neither, and
+# the clock stays behind. A server by address needs no name. Only OpenWrt's untouched list gets them.
+if [ "$(uci -q get ax3200.defaults.ntp_address)" != '1' ]; then
+	if [ "$(uci -q get system.ntp.server)" = '0.openwrt.pool.ntp.org 1.openwrt.pool.ntp.org 2.openwrt.pool.ntp.org 3.openwrt.pool.ntp.org' ]; then
+		uci add_list system.ntp.server='162.159.200.1' # time.cloudflare.com
+		uci add_list system.ntp.server='216.239.35.0' # time.google.com
+		uci -q commit system
+	fi
+	touch /etc/config/ax3200
+	uci set ax3200.defaults='defaults'
+	uci set ax3200.defaults.ntp_address='1'
+	uci -q commit ax3200
+fi
+
+# DHCP option 42 (NTP server), once per configuration: the router serves the time to the LAN
+# (system.ntp.enable_server), but dnsmasq does not tell the clients by itself. For 0.0.0.0 it fills in
+# the router's own address, and it sends the option only to clients that ask for it. Left alone when
+# the user has turned the server off or has set the option already, in any form: 42,<address> or
+# option:ntp-server,<address>, with tags before it, in dhcp_option or dhcp_option_force.
+if [ "$(uci -q get ax3200.defaults.ntp_dhcp)" != '1' ]; then
+	ntp42=
+	for e in $(uci -q get dhcp.lan.dhcp_option) $(uci -q get dhcp.lan.dhcp_option_force); do
+		while :; do
+			case "$e" in tag:*,*) e="${e#*,}" ;; *) break ;; esac
+		done
+		case "${e%%,*}" in 42|option:ntp-server) ntp42=1 ;; esac
+	done
+	if [ -z "$ntp42" ] && [ "$(uci -q get system.ntp.enable_server)" = '1' ] && \
+	   [ "$(uci -q get dhcp.lan)" = 'dhcp' ]; then
+		uci add_list dhcp.lan.dhcp_option='42,0.0.0.0'
+		uci -q commit dhcp
+	fi
+	touch /etc/config/ax3200
+	uci set ax3200.defaults='defaults'
+	uci set ax3200.defaults.ntp_dhcp='1'
+	uci -q commit ax3200
+fi
+
 # Presets for automatic channel selection (effective only when the user picks channel "auto"):
 # keep fixed channels and any user-configured ACS options untouched. On a fresh install,
 # 77_wireless runs /sbin/wifi config before 99-custom-settings (after kmodloader), so radio0 and

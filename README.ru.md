@@ -244,7 +244,8 @@ sysupgrade /tmp/openwrt-mediatek-mt7622-xiaomi_redmi-router-ax6s-squashfs-sysupg
   * Увеличенная таблица conntrack (`nf_conntrack_max=32768`) и скорректированные таймауты TCP/UDP для P2P и игр.
   * Глобальная таблица потоков RFS (`net.core.rps_sock_flow_entries=1024`). Packet steering в OpenWrt задаёт только число потоков на очередь (`steering_flows`); без этой таблицы RFS не работает. Влияет только на трафик, который завершается на самом роутере.
 * **«Стелс»-файрвол:** политики `input`/`forward` по умолчанию и в зоне `wan` — `DROP` вместо `REJECT`, плюс `drop_invalid='1'`. SSH (`dropbear`) слушает только интерфейс LAN (`Interface='lan'`).
-* **NTP-сервер для LAN** (`system.ntp.enable_server='1'`).
+* **NTP-сервер для LAN** (`system.ntp.enable_server='1'`): домашние устройства могут узнавать точное время у роутера. Он сообщает о себе по DHCP устройствам, которые запрашивают сервер времени.
+* **Время самого роутера:** кроме четырёх стандартных серверов времени OpenWrt, заданных по имени, роутер обращается к двум по IP-адресу (Cloudflare и Google). Часов с батарейкой в нём нет, поэтому после перезагрузки его время может отставать на месяцы. Тогда шифрованный DNS не работает, и найти сервер по имени нельзя. Сервер с IP-адресом отвечает и без DNS: роутер исправляет часы, и DNS снова работает.
 * **`zram-swap` на 120 МБ с `lz4`** (`CONFIG_KERNEL_ZRAM_DEF_COMP_LZ4=y`) и `vm.swappiness=100`, `vm.page-cluster=0`, `vm.vfs_cache_pressure=50`.
 * **Службы перезапускаются бесконечно** после сбоев (procd `respawn_retry='0'`); `https-dns-proxy` переживает переподключения WAN (`conn_loss_time='30'`).
 * **Исправления, которых нет в OpenWrt 25.12.7:**

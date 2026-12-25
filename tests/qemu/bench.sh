@@ -712,6 +712,43 @@ doh_forwarding_generated() {
 }
 t_doh_forwarding() { wait_for 60 doh_forwarding_generated; }
 t_ntp_setting() { r 'test "$(uci -q get system.ntp.enable_server)" = 1 && uci -q get system.ntp.server | grep -q openwrt.pool.ntp.org'; }
+# The time server announced over DHCP (option 42): once on a new configuration, and on a kept one only
+# without an option 42 of the user's own and while the server is on. The configuration is put back.
+t_ntp_dhcp_setting() {
+    r 'sh -s' <<'EOF'
+rc=0
+[ "$(uci -q get dhcp.lan.dhcp_option)" = 42,0.0.0.0 ] && [ "$(uci -q get ax3200.defaults.ntp_dhcp)" = 1 ] ||
+    { echo "first boot: option '$(uci -q get dhcp.lan.dhcp_option)', marker '$(uci -q get ax3200.defaults.ntp_dhcp)'"; rc=1; }
+cp /etc/config/dhcp /tmp/ntp-dhcp.bak
+# <case> <option before, - for none> <uci option> <NTP server on> <expected dhcp_option>
+kept() {
+    uci -q delete ax3200.defaults.ntp_dhcp; uci commit ax3200
+    uci -q delete dhcp.lan.dhcp_option; uci -q delete dhcp.lan.dhcp_option_force
+    [ "$2" = - ] || uci add_list "dhcp.lan.$3=$2"
+    uci commit dhcp
+    uci set system.ntp.enable_server="$4"; uci commit system
+    sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+    got="$(uci -q get dhcp.lan.dhcp_option)"
+    [ "$got" = "$5" ] || { echo "$1: dhcp_option is '$got', expected '$5'"; rc=1; }
+    [ "$(uci -q get ax3200.defaults.ntp_dhcp)" = 1 ] || { echo "$1: no marker"; rc=1; }
+    [ -z "$(uci changes)" ] || { echo "$1: uci changes left: $(uci changes)"; rc=1; }
+}
+kept "kept configuration" - dhcp_option 1 42,0.0.0.0
+kept "server off" - dhcp_option 0 ''
+kept "own address" 42,192.168.1.5 dhcp_option 1 42,192.168.1.5
+kept "own address by name" option:ntp-server,192.168.1.5 dhcp_option 1 option:ntp-server,192.168.1.5
+kept "own address with tags" tag:a,tag:b,42,192.168.1.5 dhcp_option 1 tag:a,tag:b,42,192.168.1.5
+kept "own forced address" 42,192.168.1.5 dhcp_option_force 1 ''
+kept "another option" 142,1.2.3.4 dhcp_option 1 '142,1.2.3.4 42,0.0.0.0'
+# with its marker the script leaves a deleted option deleted
+uci -q delete dhcp.lan.dhcp_option; uci commit dhcp
+sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+[ -z "$(uci -q get dhcp.lan.dhcp_option)" ] || { echo "the option came back after the user deleted it"; rc=1; }
+mv /tmp/ntp-dhcp.bak /etc/config/dhcp
+uci set system.ntp.enable_server=1; uci commit system
+exit "$rc"
+EOF
+}
 t_ntp_response() {
     # Without the internet ntpd answers nobody for about 20 s at a time while it looks up its
     # servers: up to eight tries of the 5 s timeout.
@@ -908,6 +945,22 @@ t_lan_dhcp() {
     nsx lan ip addr add 192.168.1.10/24 dev eth0 || return
     nsx lan ip route replace default via "$LAN_IP" dev eth0 || return
     return "$rc"
+}
+# A client that asks for a time server (udhcpc -O ntpsrv) gets the router's address
+t_lan_ntp_dhcp() {
+    cat > "$W/udhcpc-ntp.sh" <<EOF
+#!/bin/sh
+case "\$1" in bound|renew) echo "ntpsrv=\${ntpsrv:-}" > "$W/udhcpc-ntp.out" ;; esac
+EOF
+    chmod +x "$W/udhcpc-ntp.sh"
+    rm -f "$W/udhcpc-ntp.out"
+    nsx lan ip addr del 192.168.1.10/24 dev eth0 || return
+    local rc=0
+    nsx lan udhcpc -i eth0 -n -q -f -t 5 -O ntpsrv -x hostname:benchclient -s "$W/udhcpc-ntp.sh" || rc=$?
+    nsx lan ip addr add 192.168.1.10/24 dev eth0 || return
+    nsx lan ip route replace default via "$LAN_IP" dev eth0 || return
+    [ "$rc" = 0 ] || return "$rc"
+    grep -qx "ntpsrv=$LAN_IP" "$W/udhcpc-ntp.out" || { cat "$W/udhcpc-ntp.out"; return 1; }
 }
 t_dns_router_name() {
     local name
@@ -2044,6 +2097,61 @@ t_doh_failover() {
     return 1
 }
 
+# The router has no battery-backed clock and can boot with one that is months behind. The proxies then
+# refuse the certificates, so no name resolves, those of the time servers neither. The image has two
+# time servers by address for this. The clock goes 120 days back: first no name may resolve, then,
+# with a time server on 162.159.200.1, the clock and the names must come back. ntpd needs about 42 s:
+# it first tries the four names twice (RESEARCH.md section 18).
+doh_ntp_server() {
+    cat > "$W/ntp-server.py" <<'PY'
+import socket, struct, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("162.159.200.1", 123))
+while True:
+    d, a = s.recvfrom(512)
+    t = time.time() + 2208988800
+    ts = struct.pack("!II", int(t), int(t % 1 * 2 ** 32))
+    s.sendto(struct.pack("!BBbbII4s", 0x24, 1, d[2], -20, 0, 0, b"LOCL") + ts + d[40:48] + ts + ts, a)
+PY
+    nsx wan ip addr add 162.159.200.1/32 dev lo 2>/dev/null || true
+    nsx wan python3 -I "$W/ntp-server.py" > "$W/ntp-server.log" 2>&1 &
+    echo "$!" > "$W/ntp-server.pid"
+}
+
+doh_clock_right() {
+    local off
+    off="$(( $(date +%s) - $(r 'date +%s') ))"
+    [ "${off#-}" -le 5 ]
+}
+
+doh_clock_name() { [ "$(nsx lan dig +short +time=2 +tries=1 "$1" @192.168.1.1)" = "198.18.0.1" ]; }
+
+t_doh_clock() {
+    local rc=0 start
+    r "/etc/init.d/sysntpd stop; /etc/init.d/https-dns-proxy stop; date -s @$(( $(date +%s) - 120 * 86400 ))
+       /etc/init.d/https-dns-proxy start" >/dev/null 2>&1
+    if ! wait_for 30 r '[ "$(pgrep https-dns-proxy | wc -l)" -ge 4 ]'; then
+        echo "the proxies did not start with the clock behind"; rc=1
+    elif sleep 3; doh_clock_name clock1.probe.bench.example; then
+        echo "a name resolves with the clock 120 days behind, so there is nothing to test"; rc=1
+    else
+        doh_ntp_server
+        start="$(date +%s)"
+        r '/etc/init.d/sysntpd start'
+        if ! wait_for 120 doh_clock_right; then
+            echo "the clock is still behind after 120 s: $(r 'date; uci -q get system.ntp.server' | tr '\n' ' ')"; rc=1
+        elif ! wait_for 60 doh_clock_name clock2.probe.bench.example; then
+            echo "the clock is right, but no name resolves"; rc=1
+        else
+            echo "clock and names back after $(( $(date +%s) - start )) s" > "$W/doh-clock.txt"
+        fi
+        kill "$(cat "$W/ntp-server.pid")" 2>/dev/null || true
+        nsx wan ip addr del 162.159.200.1/32 dev lo 2>/dev/null || true
+    fi
+    [ "$rc" = 0 ] || r "date -s @$(date +%s); /etc/init.d/https-dns-proxy restart; /etc/init.d/sysntpd restart" >/dev/null 2>&1
+    return "$rc"
+}
+
 test_doh_group() {
     local line
     group_start
@@ -2075,6 +2183,8 @@ test_doh_group() {
     check "with Cloudflare and Google cut off, no request reaches them and a probe resolves through Quad9 or AdGuard within 60 s" \
         t_doh_failover
     if [ -f "$W/doh-failover.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-failover.txt"; fi
+    check "with the clock 120 days behind the time server by address brings back the clock and the names" t_doh_clock
+    if [ -f "$W/doh-clock.txt" ]; then while IFS= read -r line; do info "$line"; done < "$W/doh-clock.txt"; fi
     group_done DoH
 }
 
@@ -5004,6 +5114,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     check "zram swap is active" t_zram_active
     check "dnsmasq forwards to https-dns-proxy" t_doh_forwarding
     check "OpenWrt NTP server setting" t_ntp_setting
+    check "the time server is announced over DHCP once, a kept configuration's own setting stays" t_ntp_dhcp_setting
     if t_packet_steering_devices; then
         check "packet steering has virtio RX queues" t_packet_steering_devices
         check "packet steering default is mode 2" t_packet_steering_default
@@ -5025,6 +5136,11 @@ section "LAN services"
 check "DHCP lease for a named LAN client" t_lan_dhcp
 check "DNS for the router name" t_dns_router_name
 check "DNS for a DHCP client's name" t_dns_dhcp_client
+if r 'uci -q get dhcp.lan.dhcp_option | grep -qw "42,0\.0\.0\.0"'; then
+    check "a DHCP client that asks for a time server gets the router" t_lan_ntp_dhcp
+else
+    skip "time server over DHCP" "the image does not announce one"
+fi
 if r '[ -x /www/cgi-bin/luci ] || [ -x /usr/libexec/rpcd/luci ] || [ -d /www/luci-static ]'; then
     check "LuCI login page" t_luci_page
     check "LuCI accepts a login over ubus" t_luci_login

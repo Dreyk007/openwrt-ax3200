@@ -674,6 +674,39 @@ for the IPv4-only lists, on the router against copies of such configurations. Do
 ISP's DNS. The two backups get explicit ports 5055 and 5056: a port by position would move when an
 instance before them is deleted, and the backup that got another instance's port would not start.
 
+### A clock that is behind at boot
+
+The router has no battery-backed clock (`/sys/class/rtc` is empty). `sysfixtime` boots it with the
+date of the newest file in `/etc`: the last change of a setting, or the build of the image. The DoH
+proxies check the certificates against that date (curl with mbedTLS, `MBEDTLS_HAVE_TIME_DATE`), and
+the providers renew them often. On 2026-12-25 they were valid from:
+
+| Cloudflare | Google | AdGuard | Quad9 |
+|---|---|---|---|
+| 2026-12-16 | 2026-11-30 | 2026-10-20 | 2026-07-17 |
+
+A router whose settings nobody changed since before the oldest of these dates gets no name after a
+reboot, and OpenWrt's time servers are names.
+
+**Bench** (2026-12-25, QEMU twin, own DoH and NTP servers): the clock 120 days back, certificates of the
+day before the test, both services restarted. Time until the clock was right; names answered within a
+second of it:
+
+| Time servers | Requests lost | Runs | Clock right after |
+|---|---|---|---|
+| OpenWrt's four names | none | 1 | not within 90 s |
+| four names and two addresses (the image) | none | 20 | 41-42 s |
+| two addresses only | none | 14 | 1-2 s |
+| four names and two addresses | the first 60 s | 4 | 77-78 s |
+| two addresses only | the first 60 s | 4 | 137 s |
+
+The 42 s are busybox ntpd's: it looks up the four names one after another, 5 s each, once before its
+first request and once more before the second.
+
+**Decision:** two time servers by address after OpenWrt's four, `162.159.200.1` (Cloudflare) and
+`216.239.35.0` (Google), once per configuration and only on an untouched list. No plain DNS for the
+names of the time servers: it would go around DoH at every boot.
+
 ### Faster failover
 
 Can dnsmasq's `--fast-dns-retry` shorten the window? Three clients sent 60 uncached queries per
