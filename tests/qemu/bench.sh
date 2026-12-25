@@ -1408,7 +1408,18 @@ cp /var/run/hostapd-phy1.conf "$W/pa-before.conf" 2>/dev/null || true
 pa_sum=$(sha256sum /var/run/hostapd-phy1.conf 2>/dev/null | cut -d' ' -f1)
 [ -n "$pa_sum" ] || fail "no hostapd-phy1.conf before the check"
 
-uci set wireless.radio0.country=BO
+# "iw reg set" returns before the kernel applies the country: make that a visible delay. Only
+# radio1 changes its country, otherwise radio0 has it applied before radio1 starts.
+iw=$(command -v iw)
+mv "$iw" "$iw.real"
+trap 'mv -f "$iw.real" "$iw"' EXIT
+cat > "$iw" <<-EOF
+	#!/bin/sh
+	[ "\$1 \$2" = "reg set" ] || exec $iw.real "\$@"
+	(sleep 0.8; exec $iw.real "\$@") >/dev/null 2>&1 &
+EOF
+chmod +x "$iw"
+
 uci set wireless.radio1.country=BO
 uci commit wireless
 logger -t wifi-fallback "BEGIN:BO"
@@ -1433,7 +1444,6 @@ fi
 grep -q '^chanlist=165$' /var/run/hostapd-phy1.conf || fail "BO dropped the channel list"
 uci -q delete wireless.radio1.channels
 
-uci set wireless.radio0.country=SV
 uci set wireless.radio1.country=SV
 uci commit wireless
 logger -t wifi-fallback "BEGIN:SV"
@@ -1447,7 +1457,6 @@ grep -q '^channel=36$' /var/run/hostapd-phy1.conf || fail "SV hostapd config has
 logread | awk '/BEGIN:SV/{p=1} p' | grep -q 'wifi-scripts: Country SV: channel 36 (HE80) is not allowed, using 36 (HE20)' || fail "no SV fallback log line"
 cp /var/run/hostapd-phy1.conf "$W/sv.conf" 2>/dev/null || true
 
-uci set wireless.radio0.country=PA
 uci set wireless.radio1.country=PA
 uci commit wireless
 logger -t wifi-fallback "BEGIN:PA"
@@ -1515,7 +1524,7 @@ test_wifi_group() {
     r 'logread | grep -E "hostapd|netifd: radio[01]" | tail -n 80' | while IFS= read -r line; do
         result "INFO  hostapd: $line"
     done
-    check "a country that forbids channel 36 starts on an allowed channel, within the channel list (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration" wifi_channel_fallback
+    check "a country that forbids channel 36 starts on an allowed channel, within the channel list (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration, each applied late by the kernel" wifi_channel_fallback
     group_done Wi-Fi
 }
 

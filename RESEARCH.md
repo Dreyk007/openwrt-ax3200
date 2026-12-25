@@ -790,6 +790,18 @@ a narrower width, the width gives way, not the list. A list without any allowed 
 after a fallback from a fixed channel, and an `auto` setting with such a list stays as it is.
 Channels 184 to 196 are at 4.9 GHz and have blocks of their own: an allowed one is not touched.
 
+**The country comes late.** `iw reg set` only queues the request, and a kernel worker applies it. The
+flags can then still be those of the old country: an allowed channel would be replaced, a forbidden
+one kept. In the VM (two CPUs) that never happened on an idle system, but in 41 of 80 changes with 4 or
+16 busy loops when the flags were read right away, up to 54 ms late, and in 1 of 80 after the
+commands `setup_phy()` runs in between. `NL80211_CMD_GET_REG` gave the old country in exactly those cases, so
+`wait_country()` in `mac80211.sh` asks for it every 10 ms, for about a second at most. A self-managed phy
+(ath11k, ath12k) reports a country of its own after its firmware has answered, and that one counts: with a
+test module that answers 1.5 s late, waiting for the global country alone gave the old flags.
+ath9k and ath10k report the country of the EEPROM as their own, which never changes; only `iw reg get` tells the
+two apart. Without a country change the wait takes under 1 ms on the router.
+The bench applies every country 0.8 s late in its fallback check, which fails without the wait.
+
 **Country data.** wireless-regdb 2026.09.03, 181 countries: 36 at 80 MHz forbidden in 12
 (BD BO BZ CF CU GU KP NG PK SV WS YE), 36 at 20 MHz in 7 (BD BO BZ CU NG PK YE), 100 at
 80 MHz in 29, 149 at 80 MHz in 49, channel 13 in 15 (US among them).
