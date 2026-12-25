@@ -784,8 +784,11 @@ radio's channel list (`freq_ranges` for a multi-radio wiphy) before the configur
 generated. A forbidden channel starts at `auto`; a forbidden width narrows to the next allowed
 width, or `auto` at that width. UCI is not written; one log line gives the country and the old
 and new setting; 6/60 GHz and `acs_exclude_dfs` are untouched; radios that follow a station or
-mesh are skipped (`data.channel_follow` on main, `data.ap_start_disabled` on 25.12); a
-`channels` list with an allowed channel is kept, one without is left out.
+mesh are skipped (`data.channel_follow` on main, `data.ap_start_disabled` on 25.12).
+Automatic selection keeps to the `channels` list: when the country allows a listed channel only at
+a narrower width, the width gives way, not the list. A list without any allowed channel is left out
+after a fallback from a fixed channel, and an `auto` setting with such a list stays as it is.
+Channels 184 to 196 are at 4.9 GHz and have blocks of their own: an allowed one is not touched.
 
 **Country data.** wireless-regdb 2026.09.03, 181 countries: 36 at 80 MHz forbidden in 12
 (BD BO BZ CF CU GU KP NG PK SV WS YE), 36 at 20 MHz in 7 (BD BO BZ CU NG PK YE), 100 at
@@ -799,6 +802,12 @@ and SV without `noscan`, where hostapd narrows the channel itself). 21 start onl
 also compared with `db.txt` for 181 countries, 45,612 settings: 1,131 differ, all because hwsim has no
 channel 144, `regulatory.db` leaves out the NO-INDOOR rules, or channel 14 is no 20 MHz step from
 channels 10 to 12.
+
+The rules for the list and for 4.9 GHz came later, from the review of openwrt/openwrt#27935. They were
+compared with a model of what hostapd starts (`hw_features.c`, `acs.c`). The countries of `db.txt` give
+42 different sets of channel flags; with 1,815 settings each at 5 GHz and 630 at 2.4 GHz that is
+70,305. None that starts as configured is changed, every changed one starts, and none leaves its list
+while a listed channel is allowed. On 2.4 GHz at 40 MHz hostapd also takes a channel whose upper neighbour is listed.
 
 **Tests on the router** (MT7622 at 2.4 GHz, MT7915 at 5 GHz with `noscan 1`; this build without and
 with the change):

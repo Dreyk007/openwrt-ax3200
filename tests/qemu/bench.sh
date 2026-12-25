@@ -1422,6 +1422,17 @@ grep -q '^channel=0$' /var/run/hostapd-phy1.conf || fail "BO hostapd config has 
 logread | awk '/BEGIN:BO/{p=1} p' | grep -q 'wifi-scripts: Country BO: channel 36 (HE80) is not allowed, using auto (HE80)' || fail "no BO fallback log line"
 cp /var/run/hostapd-phy1.conf "$W/bo.conf" 2>/dev/null || true
 
+# the channel list goes before the width: BO allows 165 at 20 MHz only
+uci add_list wireless.radio1.channels=165
+uci commit wireless
+logger -t wifi-fallback "BEGIN:LIST"
+(wifi reload >/tmp/wifi-fallback-list.log 2>&1 </dev/null &)
+if wait_ap 'channel 165 \(5825 MHz\), width: 20 MHz' 90; then :; else
+	fail "BO with channels 165 did not start on 165 at 20 MHz: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+fi
+grep -q '^chanlist=165$' /var/run/hostapd-phy1.conf || fail "BO dropped the channel list"
+uci -q delete wireless.radio1.channels
+
 uci set wireless.radio0.country=SV
 uci set wireless.radio1.country=SV
 uci commit wireless
@@ -1504,7 +1515,7 @@ test_wifi_group() {
     r 'logread | grep -E "hostapd|netifd: radio[01]" | tail -n 80' | while IFS= read -r line; do
         result "INFO  hostapd: $line"
     done
-    check "a country that forbids channel 36 starts on an allowed channel (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration" wifi_channel_fallback
+    check "a country that forbids channel 36 starts on an allowed channel, within the channel list (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration" wifi_channel_fallback
     group_done Wi-Fi
 }
 

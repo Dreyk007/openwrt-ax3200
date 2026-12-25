@@ -545,7 +545,7 @@ function in_chanlist(list, channel) {
  * block must be allowed and the primary channel must allow the width.
  */
 function channel_usable(config, channel, width) {
-	let freq = (c) => config.band == '2g' ? (c == 14 ? 2484 : 2407 + c * 5) : 5000 + c * 5;
+	let freq = (c) => config.band == '2g' ? (c == 14 ? 2484 : 2407 + c * 5) : (c >= 182 ? 4000 : 5000) + c * 5;
 	let n = width / 20, base = channel >= 149 ? 149 : 36, first = channel, plus = true;
 
 	if (width > 40)
@@ -586,27 +586,34 @@ function channel_fallback(config) {
 
 	let configured = width;
 	let channels = map(phy_capabilities.radio_freqs, (f) =>
-		config.band == '2g' ? (f.freq == 2484 ? 14 : (f.freq - 2407) / 5) : (f.freq - 5000) / 5);
-	let usable = (w) => length(filter(channels, (c) => channel_usable(config, c, w))) > 0;
+		config.band == '2g' ? (f.freq == 2484 ? 14 : (f.freq - 2407) / 5) : (f.freq - (f.freq < 5000 ? 4000 : 5000)) / 5);
+	let listed = (c) => !config.chanlist || in_chanlist(config.chanlist, c);
+	let usable = (w, any) => length(filter(channels, (c) => channel_usable(config, c, w) &&
+		(any || listed(c) || w == 40 && config.band == '2g' && listed(c + 4)))) > 0;
 
-	if (!usable(20))
+	if (!usable(20, true))
 		return;
 	if (channel && !channel_usable(config, channel, 20)) {
 		config.channel = 0;
 		config.frequency = null;
 	}
-	/* hostapd puts channel 14 in 802.11b mode and ignores HT and the width */
-	if (channel == 14 && config.channel)
+	/* hostapd puts channel 14 in 802.11b mode and ignores HT and the width;
+	 * the channels at 4.9 GHz have blocks of their own
+	 */
+	if ((channel == 14 || channel >= 182) && config.channel)
 		return;
-	while (width > 20 && !(config.channel ? channel_usable(config, config.channel, width) : usable(width)))
+	/* automatic selection keeps to the channel list if the country allows any of it */
+	let any = !config.channel && !usable(20);
+	if (any && !channel)
+		return;
+	if (any)
+		delete config.chanlist;
+	while (width > 20 && !(config.channel ? channel_usable(config, config.channel, width) : usable(width, any)))
 		width /= 2;
 	if (width != configured)
 		config.htmode = mode[1] + width;
 	if (channel == config.channel && width == configured)
 		return;
-	if (channel && !config.channel && config.chanlist &&
-	    !length(filter(channels, (c) => in_chanlist(config.chanlist, c) && channel_usable(config, c, width))))
-		delete config.chanlist;
 
 	log(`Country ${config.country_code ?? 'none'}: channel ${channel || 'auto'} (${htmode ?? 'NOHT'}) is not allowed, using ${config.channel || 'auto'} (${config.htmode ?? 'NOHT'})`);
 }
