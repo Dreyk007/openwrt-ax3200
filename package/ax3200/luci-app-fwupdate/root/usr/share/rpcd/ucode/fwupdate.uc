@@ -174,10 +174,11 @@ function status() {
 			support: support() };
 	const c = cursor();
 	const asu = asu_installed() ? true : false;
+	// the size first: the finished file is renamed right after download.json says that it is checked
+	const part = stat(PART);
 	const dl = read_json(DOWNLOAD);
 	if (dl && dl.state == 'downloading') {
-		const s = stat(PART);
-		dl.done = s ? s.size : 0;
+		dl.done = part ? part.size : 0;
 		if (time() - dl.started >= STALE)
 			dl.state = 'error', dl.error = 'stalled';
 	}
