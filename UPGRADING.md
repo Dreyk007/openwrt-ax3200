@@ -256,6 +256,7 @@ The build stops if there is no vermagic list for the release: when neither `down
 Official kmods only work if our kernel configuration matches the official one (see README, section 7). Compare it with the `.config` from the official SDK of the new release — see [Appendix B](#appendix-b-kernel-configuration-parity-check). Only these differences are acceptable:
 
 * compiler: `CONFIG_GCC_VERSION`, `CONFIG_CC_VERSION_TEXT`, `CONFIG_CC_HAS_*`, `CONFIG_LD_ORPHAN_WARN_LEVEL`, `CONFIG_WERROR`;
+* `CONFIG_RUSTC_*`: the Rust compiler of the build host, which Kconfig records even with `CONFIG_RUST` off (the GitHub runner has one, the official build does not); only Rust code in the kernel uses them;
 * `CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL` / `..._ONDEMAND`;
 * `CONFIG_ZRAM_BACKEND_*`, `CONFIG_ZRAM_DEF_COMP*`.
 
@@ -434,7 +435,7 @@ OURS=$(ls -d build_dir/target-aarch64_cortex-a53_musl/linux-mediatek_mt7622/linu
 .github/scripts/check-config.py kernel "$OFFICIAL" "$OURS"
 ```
 
-For 25.12.7 the result was 14 differences, all from the acceptable list in [2.7](#27-check-kernel-configuration-parity-with-the-official-build).
+For 25.12.7 the result was 14 differences (18 on a host with Rust), all from the acceptable list in [2.7](#27-check-kernel-configuration-parity-with-the-official-build).
 
 3. Optional: compare the `struct module` size of an official and of our module (it must be equal, 640 bytes on 25.12.6 and 25.12.7):
 

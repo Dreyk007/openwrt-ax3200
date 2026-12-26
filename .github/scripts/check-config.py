@@ -15,9 +15,11 @@ import argparse
 import re
 import sys
 
-# UPGRADING.md 2.7: the compiler, the default CPU governor, the zram compressors
+# UPGRADING.md 2.7: the compiler, the Rust that the build host happens to have (Kconfig records it
+# even with CONFIG_RUST off), the default CPU governor, the zram compressors
 KERNEL_ALLOWED = re.compile(
     r'CONFIG_(GCC_VERSION|CC_VERSION_TEXT|CC_HAS_\w+|LD_ORPHAN_WARN_LEVEL|WERROR'
+    r'|RUSTC_\w+'
     r'|CPU_FREQ_DEFAULT_GOV_(SCHEDUTIL|ONDEMAND)'
     r'|ZRAM_BACKEND_\w+|ZRAM_DEF_COMP\w*)')
 
