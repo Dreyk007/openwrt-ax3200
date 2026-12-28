@@ -246,6 +246,17 @@ fi
 # the router's own address, and it sends the option only to clients that ask for it. Left alone when
 # the user has turned the server off or has set the option already, in any form: 42,<address> or
 # option:ntp-server,<address>, with tags before it, in dhcp_option or dhcp_option_force.
+# The option is added only while the service would serve the LAN: enabled (default on) and
+# enable_server on in their UCI boolean spellings, sysntpd enabled in /etc/rc.d (the sysupgrade
+# 10_disable_services script has run before), and the interface option empty, "lan" or the device
+# of lan. netifd is not running yet, so the device is read from UCI.
+ntp_bool() {
+	case "$1" in
+		1|on|true|yes|enabled) echo 1 ;;
+		0|off|false|no|disabled) echo 0 ;;
+		*) echo "${2:-0}" ;;
+	esac
+}
 if [ "$(uci -q get ax3200.defaults.ntp_dhcp)" != '1' ]; then
 	ntp42=
 	for e in $(uci -q get dhcp.lan.dhcp_option) $(uci -q get dhcp.lan.dhcp_option_force); do
@@ -254,7 +265,21 @@ if [ "$(uci -q get ax3200.defaults.ntp_dhcp)" != '1' ]; then
 		done
 		case "${e%%,*}" in 42|option:ntp-server) ntp42=1 ;; esac
 	done
-	if [ -z "$ntp42" ] && [ "$(uci -q get system.ntp.enable_server)" = '1' ] && \
+	ntp_lan="$(uci -q get network.lan.device)"
+	if [ -z "$ntp_lan" ]; then
+		case "$(uci -q get network.lan.type)" in
+			bridge) ntp_lan=br-lan ;;
+			*) ntp_lan="$(uci -q get network.lan.ifname)" ;;
+		esac
+	fi
+	ntp_iface="$(uci -q get system.ntp.interface)"
+	ntp_rc=
+	for f in /etc/rc.d/S??sysntpd; do
+		[ -L "$f" ] && ntp_rc=1
+	done
+	if [ -z "$ntp42" ] && [ "$(ntp_bool "$(uci -q get system.ntp.enabled)" 1)" = 1 ] && \
+	   [ "$(ntp_bool "$(uci -q get system.ntp.enable_server)" 0)" = 1 ] && [ -n "$ntp_rc" ] && \
+	   { [ -z "$ntp_iface" ] || [ "$ntp_iface" = lan ] || [ "$ntp_iface" = "$ntp_lan" ]; } && \
 	   [ "$(uci -q get dhcp.lan)" = 'dhcp' ]; then
 		uci add_list dhcp.lan.dhcp_option='42,0.0.0.0'
 		uci -q commit dhcp

@@ -845,12 +845,53 @@ kept "own address by name" option:ntp-server,192.168.1.5 dhcp_option 1 option:nt
 kept "own address with tags" tag:a,tag:b,42,192.168.1.5 dhcp_option 1 tag:a,tag:b,42,192.168.1.5
 kept "own forced address" 42,192.168.1.5 dhcp_option_force 1 ''
 kept "another option" 142,1.2.3.4 dhcp_option 1 '142,1.2.3.4 42,0.0.0.0'
+# <case> <enabled, - for unset> <enable_server> <interface, - for unset> <expected dhcp_option>
+ntp_service() {
+    uci -q delete ax3200.defaults.ntp_dhcp; uci commit ax3200
+    uci -q delete dhcp.lan.dhcp_option; uci -q delete dhcp.lan.dhcp_option_force; uci commit dhcp
+    if [ "$2" = - ]; then uci -q delete system.ntp.enabled; else uci set system.ntp.enabled="$2"; fi
+    if [ "$3" = - ]; then uci -q delete system.ntp.enable_server; else uci set system.ntp.enable_server="$3"; fi
+    if [ "$4" = - ]; then uci -q delete system.ntp.interface; else uci set system.ntp.interface="$4"; fi
+    uci commit system
+    sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+    got="$(uci -q get dhcp.lan.dhcp_option)"
+    [ "$got" = "$5" ] || { echo "$1: dhcp_option is '$got', expected '$5'"; rc=1; }
+    [ "$(uci -q get ax3200.defaults.ntp_dhcp)" = 1 ] || { echo "$1: no marker"; rc=1; }
+    [ -z "$(uci changes)" ] || { echo "$1: uci changes left: $(uci changes)"; rc=1; }
+}
+ntp_service "enabled unset" - 1 - 42,0.0.0.0
+ntp_service "enabled 1" 1 1 - 42,0.0.0.0
+ntp_service "enabled on" on 1 - 42,0.0.0.0
+ntp_service "enabled true" true 1 - 42,0.0.0.0
+ntp_service "enabled yes" yes 1 - 42,0.0.0.0
+ntp_service "enabled enabled" enabled 1 - 42,0.0.0.0
+ntp_service "enabled 0" 0 1 - ''
+ntp_service "enabled off" off 1 - ''
+ntp_service "enabled false" false 1 - ''
+ntp_service "enabled no" no 1 - ''
+ntp_service "enabled disabled" disabled 1 - ''
+ntp_service "enable_server on" 1 on - 42,0.0.0.0
+ntp_service "interface guest" 1 1 guest ''
+ntp_service "interface lan" 1 1 lan 42,0.0.0.0
+lan_dev="$(uci -q get network.lan.device)"
+[ -n "$lan_dev" ] && ntp_service "interface $lan_dev (the device of lan)" 1 1 "$lan_dev" 42,0.0.0.0
+[ "$lan_dev" != br-lan ] && ntp_service "interface br-lan" 1 1 br-lan ''
+rcfile="$(ls /etc/rc.d/S??sysntpd 2>/dev/null | head -n 1)"
+if [ -n "$rcfile" ]; then
+    mv "$rcfile" /tmp/ntp-S98sysntpd
+    ntp_service "sysntpd disabled in rc.d" 1 1 - ''
+    mv /tmp/ntp-S98sysntpd "$rcfile"
+fi
 # with its marker the script leaves a deleted option deleted
+uci -q delete ax3200.defaults.ntp_dhcp; uci commit ax3200
 uci -q delete dhcp.lan.dhcp_option; uci commit dhcp
+sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+[ -n "$(uci -q get ax3200.defaults.ntp_dhcp)" ] || { echo "no marker after the run"; rc=1; }
+uci -q delete dhcp.lan.dhcp_option; uci -q delete dhcp.lan.dhcp_option_force; uci commit dhcp
 sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
 [ -z "$(uci -q get dhcp.lan.dhcp_option)" ] || { echo "the option came back after the user deleted it"; rc=1; }
 mv /tmp/ntp-dhcp.bak /etc/config/dhcp
-uci set system.ntp.enable_server=1; uci commit system
+mv /tmp/ntp-system.bak /etc/config/system
 exit "$rc"
 EOF
 }
