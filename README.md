@@ -221,7 +221,7 @@ The files of every change are listed in [UPGRADING.md](UPGRADING.md#12-this-buil
 
 ### 3. NVRAM Anti-Brick Protection ("6 reboots → orange LED" fix)
 * **Problem:** newer stock U-Boot versions increment `flag_try_sys1_failed` in `u-boot-env` (`/dev/mtd3`) on every boot. After 6 reboots U-Boot fails over to the secondary firmware slot (`system 1`), which OpenWrt has overwritten with its unified UBI partition — the router soft-bricks with a solid orange LED.
-* **Solution** (`target/linux/mediatek/mt7622/base-files/etc/init.d/bootcount`): on every boot the values below are checked and `fw_setenv` is called only for values that differ (no needless NAND writes):
+* **Solution** (`target/linux/mediatek/mt7622/base-files/etc/init.d/bootcount`): on every boot the values below are checked, `fw_setenv` is called only for values that differ (no needless NAND writes), and a damaged or unreadable environment is left alone, with an error in the log:
   * `flag_try_sys1_failed=0`, `flag_try_sys2_failed=0`, `flag_boot_rootfs=0`, `flag_boot_success=1`, `flag_last_success=1`, `boot_fw1="run boot_rd_img;bootm"` — the anti-brick part;
   * `boot_wait=on` and `uart_en=1` — keep TFTP recovery and the U-Boot serial console usable. Both require physical access to the router.
   * `ssh_en` (only used by the stock firmware) is not touched.

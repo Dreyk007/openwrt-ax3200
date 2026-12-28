@@ -688,6 +688,95 @@ t_custom_settings() {
        test "$(uci -q get https-dns-proxy.config.dnsmasq_config_update)" = "*"
        test "$(uci -q get https-dns-proxy.config.force_dns)" = 0'
 }
+# The AX6S boot flags: the file is target specific, so the bench copies it from the source tree and
+# runs it with mock environment tools on a file. A read of the whole environment must succeed
+# before any write: on a bad CRC the router's fw_setenv would save its built-in default over the
+# vendor environment. A failed write or a value that does not read back is not "verified".
+t_bootcount_flags() {
+    r 'mkdir -p /tmp/bc /tmp/bcbin /tmp/bcenv; cat > /tmp/bc/bootcount; chmod +x /tmp/bc/bootcount' \
+        < "$REPO/target/linux/mediatek/mt7622/base-files/etc/init.d/bootcount" || return 1
+    r 'sh -s' <<'EOF'
+rc=0
+[ -f /etc/fw_env.config ] || { echo x > /etc/fw_env.config; C1=1; }
+[ -f /etc/fw_sys.config ] || { echo x > /etc/fw_sys.config; C2=1; }
+B=$(cat /tmp/sysinfo/board_name); echo xiaomi,redmi-router-ax6s > /tmp/sysinfo/board_name
+cat > /tmp/bcbin/fw_printenv <<'X'
+#!/bin/sh
+mode=$ENVMODE
+[ -f "$MODEFILE" ] && mode=ok
+case "$mode" in
+    unreadable) echo 'Error: environment not initialized' >&2; exit 1 ;;
+    warn) echo 'Warning: something harmless' >&2 ;;
+esac
+if [ "$1" = -n ]; then
+    [ "$mode" = badcrc ] && { echo "## Error: "$2" not defined" >&2; exit 1; }
+    [ -f "$ENVFILE" ] || exit 1
+    grep -q "^$2=" "$ENVFILE" || { echo "## Error: "$2" not defined" >&2; exit 1; }
+    sed -n "s/^$2=//p" "$ENVFILE" | head -n 1
+    exit 0
+fi
+if [ "$mode" = badcrc ]; then echo 'Warning: Bad CRC, using default environment' >&2; echo bootcmd=default; exit 0; fi
+[ -f "$ENVFILE" ] || exit 1
+cat "$ENVFILE"
+X
+cat > /tmp/bcbin/fw_setenv <<'X'
+#!/bin/sh
+echo "$*" >> "$WRITELOG"
+mode=$ENVMODE
+[ -f "$MODEFILE" ] && mode=ok
+case "$mode" in unreadable|fail) exit 1;; silent) exit 0;; badcrc)
+    { echo bootcmd=default; echo "$1=$2"; } > "$ENVFILE"; echo ok > "$MODEFILE"; exit 0;; esac
+if grep -q "^$1=" "$ENVFILE"; then
+    sed "s|^$1=.*|$1=$2|" "$ENVFILE" > "$ENVFILE.tmp" && mv "$ENVFILE.tmp" "$ENVFILE"
+else
+    echo "$1=$2" >> "$ENVFILE"
+fi
+X
+chmod +x /tmp/bcbin/fw_printenv /tmp/bcbin/fw_setenv
+export ENVFILE=/tmp/bcenv/env WRITELOG=/tmp/bcenv/writes MODEFILE=/tmp/bcenv/fixed PATH=/tmp/bcbin:$PATH
+good() { # <flag_boot_success> [omit key]
+    rm -f /tmp/bcenv/writes /tmp/bcenv/fixed
+    printf '%s\n' boot_wait=on uart_en=1 'boot_fw1=run boot_rd_img;bootm' flag_boot_rootfs=0 \
+        "flag_boot_success=$1" flag_last_success=1 flag_try_sys1_failed=0 flag_try_sys2_failed=0 SN=keep-me > "$ENVFILE"
+    [ -n "${2:-}" ] && sed -i "/^$2=/d" "$ENVFILE"
+}
+writes() { [ -f "$WRITELOG" ] && wc -l < "$WRITELOG" || echo 0; }
+run() { # <id> <mode>
+    export ENVMODE="$2"
+    logger -t bcm "M-$1"
+    /tmp/bc/bootcount boot; local r=$?
+    local log="$(logread | sed -n "/M-$1/,\$p" | grep bootcount | sed 's/.*bootcount: //')"
+    echo "$r|$(writes)|$log"
+}
+got() { # <id> <mode> <expected rc> <expected writes> <verified yes|no> <key in the log> [reason in the log]
+    local out r w log
+    out="$(run "$1" "$2")"; r=${out%%|*}; out=${out#*|}; w=${out%%|*}; log=${out#*|}
+    [ "$r" = "$3" ] || { echo "$1: rc $r, expected $3 ($log)"; rc=1; }
+    [ "$w" = "$4" ] || { echo "$1: $w writes, expected $4 ($log)"; rc=1; }
+    case "$5" in
+        yes) case "$log" in *"nvram verified"*) ;; *) echo "$1: no verified line ($log)"; rc=1 ;; esac ;;
+        no)  case "$log" in *"nvram verified"*) echo "$1: a verified line ($log)"; rc=1 ;; esac ;;
+    esac
+    case "$log" in *"$6"*) ;; *) echo "$1: the log does not name $6 ($log)"; rc=1 ;; esac
+    if [ -n "${7:-}" ]; then
+        case "$log" in *"$7"*) ;; *) echo "$1: the log does not carry '$7' ($log)"; rc=1 ;; esac
+    fi
+}
+good 1;      got all-correct ok 0 0 yes ""
+good 0;      got one-corrected ok 0 1 yes ""
+good 1 uart_en; got missing-key ok 0 1 yes ""
+good 0;      got write-fails fail 1 1 no flag_boot_success ""
+good 0;      got write-silent silent 1 1 no flag_boot_success ""
+good 1;      got unreadable unreadable 1 0 no flag_boot_success "Error: environment not initialized"
+good 0;      got harmless-warning warn 0 1 yes "" ""
+good 1;      got bad-crc badcrc 1 0 no flag_boot_success "Warning: Bad CRC, using default environment"
+good 1;      got good-again ok 0 0 yes ""
+[ -n "$C1" ] && rm -f /etc/fw_env.config
+[ -n "$C2" ] && rm -f /etc/fw_sys.config
+echo "$B" > /tmp/sysinfo/board_name
+exit "$rc"
+EOF
+}
 report_armsr_defaults() {
     result "INFO  armsr firstboot-default snapshot (guest is still on its generic DHCP WAN):"
     while IFS= read -r line; do [ -n "$line" ] && result "INFO  defaults: $line"; done < <(r 'echo "markers:"; uci -q show ax3200.defaults
@@ -5391,6 +5480,7 @@ report_startup_errors
 if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     check "router Wi-Fi modules load without physical radios" t_wifi_modules
     check "AX3200 default settings that apply on armsr" t_custom_settings
+    check "bootcount verifies the AX6S NVRAM flags and writes nothing to an unreadable environment" t_bootcount_flags
     report_armsr_defaults
     check "zram swap is active" t_zram_active
     check "dnsmasq forwards to https-dns-proxy" t_doh_forwarding
