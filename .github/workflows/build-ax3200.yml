@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       upgrade:
-        description: 'Update from LuCI (System -> AX3200 / AX6S build updates): auto; reset (only without keeping the settings); manual (no update button)'
+        description: 'Update from LuCI (AX3200 / Redmi AX6S -> Build updates; before R18: System -> Build updates): auto; reset (only without keeping the settings); manual (no update button)'
         type: choice
         options:
           - auto
@@ -248,7 +248,7 @@ jobs:
             echo "| \`$prefix.manifest\` | Installed packages and their versions |"
             echo "| \`config.buildinfo\`, \`feeds.buildinfo\`, \`version.buildinfo\`, \`profiles.json\` | Build configuration, feed revisions, OpenWrt revision, image metadata |"
             echo "| \`sha256sums\` | SHA256 of all files |"
-            echo "| \`release.json\` | Release information for the firmware update check on the router (*System → AX3200 / AX6S build updates*) |"
+            echo "| \`release.json\` | Release information for the firmware update check on the router (LuCI -> *AX3200 / Redmi AX6S -> Build updates*; before R18: *System -> Build updates*) |"
             if [ -n "$UPDATER" ] && [ -f "$UPDATER" ]; then
               echo "| \`fwupdate-$tag.tar.gz\` | Signed updater package for the firmware update check on the router |"
             fi

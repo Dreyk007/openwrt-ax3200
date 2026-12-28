@@ -49,7 +49,7 @@ fi
 # bridger is installed but off by default, once per configuration (it came after the other defaults,
 # hence its own marker). It forwards wired -> 5 GHz traffic in hardware, past the airtime scheduling and
 # the queues of mac80211: much less CPU, but higher latency, and less fairness when several Wi-Fi clients
-# are busy. The Maximum throughput operating mode enables it (LuCI: System -> Operating mode, or "tuning").
+# are busy. The Maximum throughput operating mode enables it (LuCI: AX3200 / Redmi AX6S -> Operating mode, or "tuning").
 if [ -x /etc/init.d/bridger ] && [ "$(uci -q get ax3200.defaults.bridger)" != "1" ]; then
 	/etc/init.d/bridger disable
 	/etc/init.d/bridger stop 2>/dev/null

@@ -70,8 +70,8 @@ ax3200_update() {
 	fi
 
 	if [ "$(uci -q get fwupdate.settings.disabled 2>/dev/null || true)" = "1" ]; then
-		msg "Build updates are turned off on this router (System → Build updates). Turn them on there, or update the firmware by hand." \
-		    "На этом роутере обновления сборки выключены (Система → Обновления сборки). Включите их там или обновите прошивку вручную."
+		msg "Build updates are turned off on this router (AX3200 / Redmi AX6S → Build updates; before R18: System → Build updates). Turn them on there, or update the firmware by hand." \
+		    "На этом роутере обновления сборки выключены (AX3200 / Redmi AX6S → Обновления сборки; до R18: Система → Обновления сборки). Включите их там или обновите прошивку вручную."
 		return 2
 	fi
 
