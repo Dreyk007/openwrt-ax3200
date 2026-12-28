@@ -82,6 +82,11 @@ fi
 # iCloud Private Relay and the DoH of Firefox off although force_dns is off.
 # Undo the service's changes as its stop does, without its own entries; its next start backs up the
 # clean list. The service is not running yet.
+# Only the instances that the service manages are cleaned: those of dnsmasq_config_update ("*" or
+# its section names and indexes), and an instance with doh_* options of its own. An instance
+# outside that scope, without doh_* options of its own, is never touched. Once the marker is set,
+# the check runs again only for an instance whose own doh_backup_server holds a proxy address, as
+# after a rollback to R15.
 set -f
 # The proxy addresses as the service derives them: listen_addr, and listen_port or 5053 counting up
 doh_own=
@@ -92,7 +97,14 @@ for s in $(uci -q show https-dns-proxy | sed -n 's/^https-dns-proxy\.\([^.=]*\)=
 	doh_own="$doh_own $a#$(uci -q get "https-dns-proxy.$s.listen_port" || echo "$doh_port")"
 	doh_port=$((doh_port + 1))
 done
-doh_clean="$(uci -q get ax3200.defaults.doh_backup)"
+# The service's default is all instances; a value of another form selects none of them
+doh_scope="$(uci -q get https-dns-proxy.config.dnsmasq_config_update)"
+[ -n "$doh_scope" ] || doh_scope='*'
+[ "$doh_scope" = '*' ] || case "$doh_scope" in
+	*[![:alnum:]_@\ ]*) doh_scope= ;;
+esac
+doh_marker="$(uci -q get ax3200.defaults.doh_backup)"
+doh_clean="$doh_marker"
 for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
 	for e in $(uci -q get "dhcp.$s.doh_backup_server"); do
 		case "$doh_own " in *" $e "*) doh_clean= ;; esac
@@ -100,7 +112,29 @@ for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
 done
 if [ "$doh_clean" != "1" ]; then
 	doh_own="$doh_own /mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/"
+	doh_idx=0
 	for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
+		doh_i=$doh_idx
+		doh_idx=$((doh_idx + 1))
+		doh_doh=
+		for o in doh_backup_noresolv doh_backup_server doh_server; do
+			uci -q get "dhcp.$s.$o" >/dev/null && doh_doh=1
+		done
+		if [ "$doh_marker" = "1" ]; then
+			doh_here=
+			for e in $(uci -q get "dhcp.$s.doh_backup_server"); do
+				case "$doh_own " in *" $e "*) doh_here=1 ;; esac
+			done
+			[ -n "$doh_here" ] || continue
+		else
+			doh_in=
+			[ "$doh_scope" = '*' ] && doh_in=1
+			for t in $doh_scope; do
+				[ "$t" = "$s" ] && doh_in=1
+				[ "$t" = "$doh_i" ] && doh_in=1
+			done
+			[ -n "$doh_in" ] || [ -n "$doh_doh" ] || continue
+		fi
 		own="$doh_own $(uci -q get "dhcp.$s.doh_server")"
 		servers="$(uci -q get "dhcp.$s.server")"
 		keep=

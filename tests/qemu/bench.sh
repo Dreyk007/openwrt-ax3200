@@ -712,21 +712,125 @@ doh_forwarding_generated() {
        grep -Fq "server=127.0.0.1#5056" /var/etc/dnsmasq.conf.*'
 }
 t_doh_forwarding() { wait_for 60 doh_forwarding_generated; }
+# The cleanup of the https-dns-proxy backup touches only the dnsmasq instances the proxy manages
+# (dnsmasq_config_update, a name or an index) or that have doh_* options of their own; with the
+# marker only one whose own backup holds a proxy address. The service and the files are restored.
+t_doh_backup_cleanup() {
+    r 'sh -s' <<'EOF'
+rc=0
+/etc/init.d/https-dns-proxy stop >/dev/null 2>&1
+sleep 1
+cp /etc/config/dhcp /tmp/doh-dhcp.bak
+cp /etc/config/https-dns-proxy /tmp/doh-hdp.bak
+cp /etc/config/ax3200 /tmp/doh-ax.bak
+fixture() { # <main backup polluted|clean> <guest server> <scope> <marker 1|-> <guest section name|anon>
+    cp /tmp/doh-dhcp.bak /etc/config/dhcp
+    cp /tmp/doh-hdp.bak /etc/config/https-dns-proxy
+    cp /tmp/doh-ax.bak /etc/config/ax3200
+    cat > /etc/config/https-dns-proxy <<E
+config main 'config'
+	option dnsmasq_config_update '$3'
+	option force_dns '0'
+config https-dns-proxy
+	option listen_port '5053'
+	option resolver_url 'https://cloudflare-dns.com/dns-query'
+E
+    if [ "$4" = 1 ]; then uci -q set ax3200.defaults.doh_backup=1; else uci -q delete ax3200.defaults.doh_backup; fi
+    uci commit ax3200
+    {
+        echo "config dnsmasq 'main'"
+        echo "	option noresolv '1'"
+        echo "	list server '127.0.0.1#5053'"
+        echo "	list doh_server '127.0.0.1#5053'"
+        echo "	option doh_backup_noresolv '-1'"
+        if [ "$1" = polluted ]; then echo "	list doh_backup_server '127.0.0.1#5053'"; else echo "	list doh_backup_server ''"; fi
+        if [ "$5" = anon ]; then
+            echo "config dnsmasq"
+        else
+            echo "config dnsmasq 'guest'"
+        fi
+        echo "	option noresolv '1'"
+        echo "	list server '$2'"
+    } > /etc/config/dhcp
+    sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+}
+guest_servers() { # the server list of the guest, named or anonymous (@dnsmasq[1])
+    if [ "$1" = anon ]; then uci -q get dhcp.@dnsmasq[1].server; else uci -q get dhcp.guest.server; fi
+}
+# a polluted backup of main: the guest outside the proxy's scope and without doh_* options keeps
+# its manual server
+fixture polluted 127.0.0.1#5053 main 1 guest
+[ "$(guest_servers guest)" = 127.0.0.1#5053 ] || { echo "the guest lost its server: '$(guest_servers guest)'"; rc=1; }
+[ -z "$(uci -q get dhcp.main.doh_backup_server)" ] || { echo "the polluted main backup was not cleaned"; rc=1; }
+# no marker (the first update from R15), nothing polluted: the guest outside the scope stays
+fixture clean 127.0.0.1#5053 main - guest
+[ "$(guest_servers guest)" = 127.0.0.1#5053 ] || { echo "no marker: the guest lost its server: '$(guest_servers guest)'"; rc=1; }
+# the scope by index: 0 is the named main section; the guest stays
+fixture polluted 127.0.0.1#5053 0 - guest
+[ "$(guest_servers guest)" = 127.0.0.1#5053 ] || { echo "scope index 0: the guest lost its server: '$(guest_servers guest)'"; rc=1; }
+# an anonymous guest section (the second dnsmasq section) stays too
+fixture polluted 127.0.0.1#5053 main 1 anon
+[ "$(guest_servers anon)" = 127.0.0.1#5053 ] || { echo "anonymous guest: it lost its server: '$(guest_servers anon)'"; rc=1; }
+# with the marker and a clean backup nothing changes
+fixture clean 127.0.0.1#5053 main 1 guest
+before=$(uci show dhcp)
+sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+[ "$(uci show dhcp)" = "$before" ] || { echo "a clean backup with the marker changed dnsmasq"; rc=1; }
+# a guest in the proxy's scope is cleaned as before, even without doh_* options of its own
+fixture clean 127.0.0.1#5053 guest - guest
+[ -z "$(guest_servers guest)" ] || { echo "scope guest: the stale server stayed: '$(guest_servers guest)'"; rc=1; }
+# a guest outside the scope with doh_* options of its own (left behind by the old service) is cleaned
+cp /tmp/doh-dhcp.bak /etc/config/dhcp; cp /tmp/doh-hdp.bak /etc/config/https-dns-proxy; cp /tmp/doh-ax.bak /etc/config/ax3200
+cat > /etc/config/https-dns-proxy <<E
+config main 'config'
+	option dnsmasq_config_update 'main'
+	option force_dns '0'
+config https-dns-proxy
+	option listen_port '5053'
+	option resolver_url 'https://cloudflare-dns.com/dns-query'
+E
+uci -q delete ax3200.defaults.doh_backup; uci commit ax3200
+cat > /etc/config/dhcp <<E
+config dnsmasq 'main'
+	option noresolv '1'
+	option port '5454'
+config dnsmasq 'guest'
+	option noresolv '1'
+	list server '9.9.9.9'
+	list doh_server '127.0.0.1#5053'
+	option doh_backup_noresolv '-1'
+E
+sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+[ "$(uci -q get dhcp.guest.server)" = 9.9.9.9 ] || { echo "a doh_* guest lost its manual server: '$(uci -q get dhcp.guest.server)'"; rc=1; }
+[ -z "$(uci -q get dhcp.guest.doh_server)" ] || { echo "the doh_server of the guest stayed"; rc=1; }
+cp /tmp/doh-dhcp.bak /etc/config/dhcp
+cp /tmp/doh-hdp.bak /etc/config/https-dns-proxy
+cp /tmp/doh-ax.bak /etc/config/ax3200
+/etc/init.d/https-dns-proxy start >/dev/null 2>&1
+/etc/init.d/dnsmasq restart >/dev/null 2>&1
+sleep 4
+exit "$rc"
+EOF
+}
 t_ntp_setting() { r 'test "$(uci -q get system.ntp.enable_server)" = 1 && uci -q get system.ntp.server | grep -q openwrt.pool.ntp.org'; }
 # The time server announced over DHCP (option 42): once on a new configuration, and on a kept one only
-# without an option 42 of the user's own and while the server is on. The configuration is put back.
+# without an option 42 of the user's own and while the service would serve the LAN: enabled (default
+# on, every UCI boolean spelling), sysntpd enabled in /etc/rc.d, and interface empty, lan or the
+# device of lan. The configuration is put back.
 t_ntp_dhcp_setting() {
     r 'sh -s' <<'EOF'
 rc=0
 [ "$(uci -q get dhcp.lan.dhcp_option)" = 42,0.0.0.0 ] && [ "$(uci -q get ax3200.defaults.ntp_dhcp)" = 1 ] ||
     { echo "first boot: option '$(uci -q get dhcp.lan.dhcp_option)', marker '$(uci -q get ax3200.defaults.ntp_dhcp)'"; rc=1; }
 cp /etc/config/dhcp /tmp/ntp-dhcp.bak
+cp /etc/config/system /tmp/ntp-system.bak
 # <case> <option before, - for none> <uci option> <NTP server on> <expected dhcp_option>
 kept() {
     uci -q delete ax3200.defaults.ntp_dhcp; uci commit ax3200
     uci -q delete dhcp.lan.dhcp_option; uci -q delete dhcp.lan.dhcp_option_force
     [ "$2" = - ] || uci add_list "dhcp.lan.$3=$2"
     uci commit dhcp
+    uci -q delete system.ntp.enabled; uci -q delete system.ntp.interface
     uci set system.ntp.enable_server="$4"; uci commit system
     sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
     got="$(uci -q get dhcp.lan.dhcp_option)"
@@ -5196,6 +5300,7 @@ if r '[ -f /rom/etc/uci-defaults/99-custom-settings ]'; then
     report_armsr_defaults
     check "zram swap is active" t_zram_active
     check "dnsmasq forwards to https-dns-proxy" t_doh_forwarding
+    check "the stale DoH backup cleanup touches only the dnsmasq instances the proxy manages" t_doh_backup_cleanup
     check "OpenWrt NTP server setting" t_ntp_setting
     check "the time server is announced over DHCP once, a kept configuration's own setting stays" t_ntp_dhcp_setting
     if t_packet_steering_devices; then
