@@ -1009,6 +1009,51 @@ ubus call luci.tuning status | grep -q '"sqm_hw_offload"' || { echo "no warning 
 queues 'pppoe-wan 1 12500 384'
 apply sqm
 expect "true; $wan 1 12500 384"
+# a device that happens to end in -wan is not the WAN; only a protocol device of interface wan is
+queues 'backup-wan 1 18000 2200' "$wan 1 12500 384"
+expect "true; backup-wan 1 18000 2200; $wan 1 12500 384"
+apply balanced
+expect "false; backup-wan 1 18000 2200; $wan 0 12500 384"
+queues 'backup-wan 1 18000 2200'
+expect "false; backup-wan 1 18000 2200"
+apply sqm 50000 20000
+expect "true; backup-wan 1 18000 2200; $wan 1 50000 20000"
+queues 'pptp-wan 1 18000 2200' "$wan 1 12500 384"
+expect "true; pptp-wan 1 18000 2200; $wan 1 12500 384"
+apply balanced
+expect "false; pptp-wan 1 18000 2200; $wan 0 12500 384"
+queues 'br-wan 1 18000 2200' "$wan 1 12500 384"
+expect "true; br-wan 1 18000 2200; $wan 1 12500 384"
+apply balanced
+expect "false; br-wan 1 18000 2200; $wan 0 12500 384"
+# the protocols of this image (ppp, pppoe, l2tp) name the device of wan
+queues 'ppp-wan 1 12500 384'
+apply sqm
+expect "true; $wan 1 12500 384"
+queues 'l2tp-wan 1 12500 384'
+apply sqm
+expect "true; $wan 1 12500 384"
+# a named 8021q device: the queue of its parent is the WAN's too
+uci set network.v35=device; uci set network.v35.type=8021q; uci set network.v35.name=line35
+uci set network.v35.ifname="$wan"; uci set network.v35.vid=35
+uci set network.wan.device=line35; uci commit network
+queues "$wan 1 12500 384"
+apply sqm 73000 8000
+expect "true; line35 1 73000 8000"
+# stacked 8021q: the parent of the parent
+uci set network.v36=device; uci set network.v36.type=8021q; uci set network.v36.name=line36
+uci set network.v36.ifname=line35; uci set network.v36.vid=36
+uci set network.wan.device=line36; uci commit network
+queues "$wan 1 12500 384"
+apply sqm 73000 8000
+expect "true; line36 1 73000 8000"
+# without a device section the .N suffix is still the parent, as before
+uci -q delete network.v36; uci -q delete network.v35
+uci set network.wan.device="$wan.35"; uci commit network
+queues "$wan 1 12500 384"
+apply sqm 73000 8000
+expect "true; $wan.35 1 73000 8000"
+uci set network.wan.device="$wan"; uci commit network
 mv /tmp/sqm /tmp/tuning /etc/config/
 apply balanced
 exit "$rc"

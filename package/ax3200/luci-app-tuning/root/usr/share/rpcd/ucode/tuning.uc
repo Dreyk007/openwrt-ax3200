@@ -53,11 +53,37 @@ function wan_device(c) {
 	return c.get('network', 'wan', 'device') || 'wan';
 }
 
-// The queues of sqm-scripts, one per section. Those of the WAN are on its device, on the parent
-// of that VLAN or on the connection above it (pppoe-wan); the others belong to the user.
+// The device names netifd gives to a protocol device of the interface wan. The protocols of this
+// image are ppp and pppoe (ppp.sh: ${proto:-ppp}-$config) and l2tp (xl2tpd: l2tp-$interface);
+// pptp and pppoa need plugins the image does not install.
+const WAN_PROTOCOL_DEVICES = map([ 'ppp', 'pppoe', 'l2tp' ], (p) => p + '-wan');
+
+// The WAN device and the devices below it: the parent of a VLAN from its device section (8021q,
+// 8021ad, also stacked), else the name without the .N suffix.
+function wan_devices(c) {
+	const list = [];
+	let dev = wan_device(c);
+
+	while (dev && !(dev in list)) {
+		let parent = null;
+
+		push(list, dev);
+		c.foreach('network', 'device', (s) => {
+			if (s.name == dev && (s.type == '8021q' || s.type == '8021ad') && type(s.ifname) == 'string')
+				parent = s.ifname;
+		});
+		if (parent == null)
+			parent = replace(dev, /\.[0-9]+$/, '');
+		dev = (parent != dev) ? parent : null;
+	}
+	return list;
+}
+
+// The queues of sqm-scripts, one per section. Those of the WAN are on its device, on a device
+// below it (the parent of a VLAN) or on a protocol device of interface wan; the others belong to
+// the user.
 function sqm_queues(c) {
-	const dev = wan_device(c);
-	const parent = replace(dev, /\.[0-9]+$/, '');
+	const devices = wan_devices(c);
 	const list = [];
 
 	c.foreach('sqm', 'queue', (s) => {
@@ -67,7 +93,7 @@ function sqm_queues(c) {
 			enabled: s.enabled == '1',
 			download: +(s.download || 0),
 			upload: +(s.upload || 0),
-			wan: s.interface in [ dev, parent ] || match(s.interface || '', /^[a-z0-9]+-wan$/) != null
+			wan: s.interface in devices || s.interface in WAN_PROTOCOL_DEVICES
 		});
 	});
 	return list;
