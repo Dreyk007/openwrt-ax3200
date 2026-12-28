@@ -542,9 +542,11 @@ function in_chanlist(list, channel) {
 }
 
 /* Can the radio start on this channel at this width? Every channel of the
- * block must be allowed and the primary channel must allow the width.
+ * block must be allowed and the primary channel must allow the width. With
+ * exclude_dfs, a block below 160 MHz with a radar channel does not count:
+ * ACS skips those blocks with acs_exclude_dfs.
  */
-function channel_usable(config, channel, width) {
+function channel_usable(config, channel, width, exclude_dfs) {
 	let freq = (c) => config.band == '2g' ? (c == 14 ? 2484 : 2407 + c * 5) : (c >= 182 ? 4000 : 5000) + c * 5;
 	let n = width / 20, base = channel >= 149 ? 149 : 36, first = channel, plus = true;
 
@@ -564,9 +566,12 @@ function channel_usable(config, channel, width) {
 		return false;
 
 	let start = freq(first), flag = width == 80 ? 'no_80mhz' : width == 160 ? 'no_160mhz' : null;
-	return length(filter(phy_capabilities.radio_freqs, (f) =>
+	let block = filter(phy_capabilities.radio_freqs, (f) =>
 		f.freq >= start && f.freq < start + width && !((f.freq - start) % 20) &&
-		!f.disabled && !f.no_ir && !(flag && f[flag]))) == n;
+		!f.disabled && !f.no_ir && !(flag && f[flag]));
+	if (exclude_dfs && width < 160 && length(filter(block, (f) => f.radar)))
+		return false;
+	return length(block) == n;
 }
 
 /* hostapd does not start a radio on a channel or width that the country
@@ -588,12 +593,12 @@ function channel_fallback(config) {
 	let channels = map(phy_capabilities.radio_freqs, (f) =>
 		config.band == '2g' ? (f.freq == 2484 ? 14 : (f.freq - 2407) / 5) : (f.freq - (f.freq < 5000 ? 4000 : 5000)) / 5);
 	let listed = (c) => !config.chanlist || in_chanlist(config.chanlist, c);
-	let usable = (w, any) => length(filter(channels, (c) => channel_usable(config, c, w) &&
+	let usable = (w, any, exclude_dfs) => length(filter(channels, (c) => channel_usable(config, c, w, exclude_dfs) &&
 		(any || listed(c) || w == 40 && config.band == '2g' && listed(c + 4)))) > 0;
 
-	if (!usable(20, true))
+	if (!usable(20, true, false))
 		return;
-	if (channel && !channel_usable(config, channel, 20)) {
+	if (channel && !channel_usable(config, channel, 20, false)) {
 		config.channel = 0;
 		config.frequency = null;
 	}
@@ -603,19 +608,30 @@ function channel_fallback(config) {
 	if ((channel == 14 || channel >= 182) && config.channel)
 		return;
 	/* automatic selection keeps to the channel list if the country allows any of it */
-	let any = !config.channel && !usable(20);
+	let any = !config.channel && !usable(20, false, false);
 	if (any && !channel)
 		return;
+	/* with automatic selection, acs_exclude_dfs makes ACS skip the blocks of a
+	 * radar channel; a narrower width when nothing else is left at 20 MHz is
+	 * not a gain: keep the result without that exclusion
+	 */
+	let exclude_dfs = !config.channel && config.acs_exclude_dfs;
+	if (exclude_dfs && !usable(20, any, true))
+		exclude_dfs = false;
 	if (any)
 		delete config.chanlist;
-	while (width > 20 && !(config.channel ? channel_usable(config, config.channel, width) : usable(width, any)))
+	while (width > 20 && !(config.channel ? channel_usable(config, config.channel, width, false) : usable(width, any, exclude_dfs)))
 		width /= 2;
 	if (width != configured)
 		config.htmode = mode[1] + width;
 	if (channel == config.channel && width == configured)
 		return;
 
-	log(`Country ${config.country_code ?? 'none'}: channel ${channel || 'auto'} (${htmode ?? 'NOHT'}) is not allowed, using ${config.channel || 'auto'} (${config.htmode ?? 'NOHT'})`);
+	if (exclude_dfs && width != configured &&
+	    (config.channel ? channel_usable(config, config.channel, configured, false) : usable(configured, any, false)))
+		log(`Country ${config.country_code ?? 'none'}: ${channel && channel != config.channel ? `channel ${channel} (${htmode ?? 'NOHT'}) is not allowed, ` : ''}acs_exclude_dfs excludes the radar channels, using ${config.channel || 'auto'} (${config.htmode ?? 'NOHT'})`);
+	else
+		log(`Country ${config.country_code ?? 'none'}: channel ${channel || 'auto'} (${htmode ?? 'NOHT'}) is not allowed, using ${config.channel || 'auto'} (${config.htmode ?? 'NOHT'})`);
 }
 
 function generate(config, ap_start_disabled) {

@@ -1691,6 +1691,14 @@ wait_ap() {
 	done
 	return 1
 }
+wait_log() { # <marker after BEGIN:> <wifi-scripts message>
+	local n=0
+	while [ "$n" -lt 60 ]; do
+		logread | awk -v m="BEGIN:$1" 'index($0, m) { p = 1 } p' | grep -q "$2" && return 0
+		sleep 1; n=$((n + 1))
+	done
+	return 1
+}
 [ "$(uci -q get wireless.radio1.noscan)" = 1 ] || fail "radio1 noscan is not 1"
 cp /var/run/hostapd-phy1.conf "$W/pa-before.conf" 2>/dev/null || true
 pa_sum=$(sha256sum /var/run/hostapd-phy1.conf 2>/dev/null | cut -d' ' -f1)
@@ -1731,6 +1739,49 @@ if wait_ap 'channel 165 \(5825 MHz\), width: 20 MHz' 90; then :; else
 fi
 grep -q '^chanlist=165$' /var/run/hostapd-phy1.conf || fail "BO dropped the channel list"
 uci -q delete wireless.radio1.channels
+
+# channels 52-64 and 165: the 80 MHz block of 52-64 has radar channels, which acs_exclude_dfs
+# skips; 165 at 20 MHz works and the list stays
+uci add_list wireless.radio1.channels=52-64
+uci add_list wireless.radio1.channels=165
+uci commit wireless
+logger -t wifi-fallback "BEGIN:DFS165"
+(wifi reload >/tmp/wifi-fallback-dfs165.log 2>&1 </dev/null &)
+wait_log DFS165 'wifi-scripts: Country BO: channel 36 (HE80) is not allowed, acs_exclude_dfs excludes the radar channels, using auto (HE20)' || fail "no log line for the DFS width fallback"
+wait_ap 'channel 165 \(5825 MHz\), width: 20 MHz' 90 || fail "BO with channels 52-64 and 165 did not start on 165 at 20 MHz: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+grep -q '^chanlist=52-64 165$' /var/run/hostapd-phy1.conf || fail "BO with channels 52-64 and 165 dropped the list"
+grep -q '^channel=0$' /var/run/hostapd-phy1.conf || fail "BO with channels 52-64 and 165 kept the configured channel"
+# the same from automatic selection
+uci -q delete wireless.radio1.channels
+uci set wireless.radio1.channel=auto
+uci add_list wireless.radio1.channels=52-64
+uci add_list wireless.radio1.channels=165
+uci commit wireless
+logger -t wifi-fallback "BEGIN:DFSAUTO"
+(wifi reload >/tmp/wifi-fallback-dfsauto.log 2>&1 </dev/null &)
+wait_log DFSAUTO 'wifi-scripts: Country BO: acs_exclude_dfs excludes the radar channels, using auto (HE20)' || fail "no auto DFS width fallback log line"
+wait_ap 'channel 165 \(5825 MHz\), width: 20 MHz' 90 || fail "BO auto with channels 52-64 and 165 did not start on 165 at 20 MHz: $(iw dev phy1-ap0 info 2>/dev/null | tr '\n' ' ')"
+# only the radar channels are left at 20 MHz: keep the result without the exclusion, HE80 and the list
+uci -q delete wireless.radio1.channels
+uci add_list wireless.radio1.channels=52-64
+uci set wireless.radio1.channel=36
+uci commit wireless
+logger -t wifi-fallback "BEGIN:DFSONLY"
+(wifi reload >/tmp/wifi-fallback-dfsonly.log 2>&1 </dev/null &)
+n=0
+while [ "$n" -lt 60 ]; do
+	if grep -q '^chanlist=52-64$' /var/run/hostapd-phy1.conf 2>/dev/null &&
+	   logread | awk '/BEGIN:DFSONLY/{p=1} p' | grep -q 'wifi-scripts: Country BO: channel 36 (HE80) is not allowed, using auto (HE80)'; then
+		break
+	fi
+	sleep 1; n=$((n + 1))
+done
+grep -q '^chanlist=52-64$' /var/run/hostapd-phy1.conf || fail "list 52-64 alone lost its channel list"
+grep -q '^vht_oper_chwidth=1$' /var/run/hostapd-phy1.conf || fail "list 52-64 alone narrowed the width"
+logread | awk '/BEGIN:DFSONLY/{p=1} p' | grep -q 'wifi-scripts: Country BO: channel 36 (HE80) is not allowed, using auto (HE80)' || fail "list 52-64 alone did not keep the HE80 result"
+uci -q delete wireless.radio1.channels
+uci set wireless.radio1.channel=36
+uci commit wireless
 
 uci set wireless.radio1.country=SV
 uci commit wireless
@@ -1812,7 +1863,7 @@ test_wifi_group() {
     r 'logread | grep -E "hostapd|netifd: radio[01]" | tail -n 80' | while IFS= read -r line; do
         result "INFO  hostapd: $line"
     done
-    check "a country that forbids channel 36 starts on an allowed channel, within the channel list (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration, each applied late by the kernel" wifi_channel_fallback
+    check "a country that forbids channel 36 starts on an allowed channel, within the channel list and with acs_exclude_dfs skipping the radar blocks (BO), one that forbids the width at 36 starts at 20 MHz (SV), and PA keeps its 36/80 configuration, each applied late by the kernel" wifi_channel_fallback
     group_done Wi-Fi
 }
 
