@@ -158,9 +158,11 @@ function current(c) {
 }
 
 // The settings that a mode changes, as a checksum. The page sends back the one of the settings it
-// showed, so that those changed elsewhere meanwhile are not overwritten unseen.
+// showed, so that those changed elsewhere meanwhile are not overwritten unseen. The two rates
+// saved by this page are shown too, while SQM is off and the queue of the example is not used.
 function state(c) {
-	return md5(sprintf('%J', [ current(c), sqm_queues(c), wan_device(c) ]));
+	return md5(sprintf('%J', [ current(c), sqm_queues(c), wan_device(c),
+		c.get('tuning', 'settings', 'sqm_download'), c.get('tuning', 'settings', 'sqm_upload') ]));
 }
 
 function match_profile(cur) {

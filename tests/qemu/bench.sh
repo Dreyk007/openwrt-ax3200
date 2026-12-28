@@ -1084,6 +1084,14 @@ done
 apply performance "$(state)" | grep -q '"result": "ok"' || { echo "refused with the current checksum"; rc=1; }
 [ "$(uci get cpufreq.settings.governor)" = performance ] || { echo "the governor was not set"; rc=1; }
 mv /tmp/sqm /tmp/tuning /etc/config/
+# with SQM off and only the example queue, the two rates saved by the page are shown and in the state
+uci set tuning.settings.sqm_download=90000; uci set tuning.settings.sqm_upload=15000; uci commit tuning
+saved=$(state)
+uci set tuning.settings.sqm_download=73000; uci set tuning.settings.sqm_upload=8000; uci commit tuning
+[ "$saved" != "$(state)" ] || { echo "the saved SQM rates are not in the state"; rc=1; }
+before=$(settings)
+apply performance "$saved" | grep -q '"changed": true' || { echo "applied over changed saved rates"; rc=1; }
+[ "$(settings)" = "$before" ] || { echo "a refused apply changed the settings after a saved rate change"; rc=1; }
 ubus call luci.tuning apply '{"profile":"balanced","settings":{},"sqm_download":0,"sqm_upload":0}' | grep -q '"result": "ok"' || rc=1
 exit "$rc"
 EOF
