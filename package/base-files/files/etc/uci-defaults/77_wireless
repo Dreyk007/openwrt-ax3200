@@ -59,7 +59,6 @@ radio_enable() {
 	uci set wireless.default_radio$num.ssid="$ssid"
 	if [ "$band" = "5g" ]; then
 		uci set wireless.default_radio$num.wnm_sleep_mode='1'
-		uci set wireless.default_radio$num.wnm_sleep_mode_no_keys='1'
 		uci set wireless.default_radio$num.dtim_period='3'
 		uci set wireless.default_radio$num.ocv='0'
 	fi

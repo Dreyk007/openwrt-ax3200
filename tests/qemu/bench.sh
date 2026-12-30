@@ -1590,8 +1590,48 @@ wifi_config_valid() {
        test "$(uci -q get wireless.default_radio1.disabled)" = 0
        test "$(uci -q get wireless.default_radio0.encryption)" = psk2+ccmp
        test "$(uci -q get wireless.default_radio1.encryption)" = sae-mixed
+       test "$(uci -q get wireless.default_radio1.wnm_sleep_mode)" = 1
+       test -z "$(uci -q get wireless.default_radio1.wnm_sleep_mode_no_keys)"
        uci -q get wireless.default_radio0.ssid | grep -q -- -2g-0
        uci -q get wireless.default_radio1.ssid | grep -q -- -5g-1'
+}
+# wnm_sleep_mode_no_keys of earlier releases on a kept configuration: removed once from the default
+# networks, kept with the KRACK workaround on, on the user's own networks and after the marker. The
+# configuration is put back.
+wifi_wnm_keys() {
+    r 'sh -s' <<'EOF'
+rc=0
+cp /etc/config/wireless /tmp/wnm-wireless.bak
+# <case> <marker, - for none> <KRACK workaround, - for unset> <expected on default_radio1>
+kept() {
+    cp /tmp/wnm-wireless.bak /etc/config/wireless
+    if [ "$2" = - ]; then uci -q delete ax3200.defaults.wnm_keys; else uci set ax3200.defaults.wnm_keys="$2"; fi
+    uci commit ax3200
+    uci set wireless.default_radio1.wnm_sleep_mode_no_keys=1
+    [ "$3" = - ] || uci set wireless.default_radio1.wpa_disable_eapol_key_retries="$3"
+    uci set wireless.wifinet7=wifi-iface; uci set wireless.wifinet7.device=radio1
+    uci set wireless.wifinet7.disabled=1; uci set wireless.wifinet7.wnm_sleep_mode_no_keys=1
+    uci commit wireless
+    uci export wireless | grep -v wnm_sleep_mode_no_keys > /tmp/wnm-before
+    sh /rom/etc/uci-defaults/99-custom-settings >/dev/null 2>&1
+    uci export wireless | grep -v wnm_sleep_mode_no_keys > /tmp/wnm-after
+    got="$(uci -q get wireless.default_radio1.wnm_sleep_mode_no_keys)"
+    [ "$got" = "$4" ] || { echo "$1: the option is '$got', expected '$4'"; rc=1; }
+    [ "$(uci -q get wireless.default_radio1.wnm_sleep_mode)" = 1 ] || { echo "$1: wnm_sleep_mode is gone"; rc=1; }
+    [ "$(uci -q get wireless.wifinet7.wnm_sleep_mode_no_keys)" = 1 ] || { echo "$1: a network of the user's own changed"; rc=1; }
+    [ "$(uci -q get ax3200.defaults.wnm_keys)" = 1 ] || { echo "$1: no marker"; rc=1; }
+    cmp -s /tmp/wnm-before /tmp/wnm-after || { echo "$1: other Wi-Fi settings changed"; rc=1; }
+    [ -z "$(uci changes)" ] || { echo "$1: uci changes left: $(uci changes)"; rc=1; }
+}
+kept "kept configuration" - - ''
+kept "KRACK workaround off" - 0 ''
+kept "KRACK workaround on" - 1 1
+kept "KRACK workaround on, spelled true" - true 1
+kept "set again by the user" 1 - 1
+mv /tmp/wnm-wireless.bak /etc/config/wireless
+rm -f /tmp/wnm-before /tmp/wnm-after
+exit "$rc"
+EOF
 }
 wifi_acs_presets() {
     r 'set -e
@@ -1848,6 +1888,7 @@ test_wifi_group() {
     # its other once-per-configuration blocks keep their own markers and stay as they are.
     r 'uci -q delete ax3200.defaults.acs; uci commit ax3200; sh /rom/etc/uci-defaults/99-custom-settings' >/dev/null
     check "99-custom-settings ACS presets for the 2.4 and 5 GHz radios" wifi_acs_presets
+    check "99-custom-settings removes wnm_sleep_mode_no_keys of earlier releases once, not with the KRACK workaround on or on the user's own networks" wifi_wnm_keys
     r 'cp /etc/config/wireless /tmp/wifi-defaults.conf' >/dev/null
     check "an open user network keeps its name, channel, width, country and encryption without an archive" wifi_kept_open
     check "an OWE user network keeps its settings without an archive" wifi_kept_owe

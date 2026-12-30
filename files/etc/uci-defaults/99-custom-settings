@@ -326,6 +326,27 @@ if [ -f /etc/config/wireless ] && uci -q show wireless | grep -q '=wifi-device$'
 	uci -q commit ax3200
 fi
 
+# WNM-Sleep, once per configuration: earlier releases also set wnm_sleep_mode_no_keys on the 5 GHz
+# network. hostapd then leaves the group key out of its answer to a client that wakes up, starts a
+# separate key handshake each time, and disconnects a client that dozes off before it has replied.
+# The option completes the KRACK workaround for old clients (wpa_disable_eapol_key_retries), which is
+# off by default, and does little without it. Remove it from the two default networks, but not where
+# the user has turned that workaround on. Wait for a flash with a wifi-device, as above.
+if [ -f /etc/config/wireless ] && uci -q show wireless | grep -q '=wifi-device$' && \
+   [ "$(uci -q get ax3200.defaults.wnm_keys)" != "1" ]; then
+	for sec in default_radio0 default_radio1; do
+		case "$(uci -q get wireless."$sec".wpa_disable_eapol_key_retries)" in
+			1|on|true|yes|enabled) continue ;;
+		esac
+		uci -q delete wireless."$sec".wnm_sleep_mode_no_keys
+	done
+	uci -q commit wireless
+	touch /etc/config/ax3200
+	uci set ax3200.defaults='defaults'
+	uci set ax3200.defaults.wnm_keys='1'
+	uci -q commit ax3200
+fi
+
 # watchcat, once per configuration: restart wan when none of three anycast addresses of different
 # operators (by IP, so that DNS does not matter) has answered for 4 minutes, instead of the package
 # default, a reboot after 6 hours without a reply from 8.8.8.8 alone. A PPPoE session can stay up
