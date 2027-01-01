@@ -268,8 +268,14 @@ msgstr "Показывает уведомление на странице «Об
 msgid "Skip this release"
 msgstr "Пропустить эту версию"
 
+msgid "Some firmware packages you removed are still installed."
+msgstr "Часть удалённых вами пакетов прошивки осталась установленной."
+
 msgid "Some of your packages could not be installed."
 msgstr "Часть ваших пакетов установить не удалось."
+
+msgid "Still installed, although your package list excludes them"
+msgstr "Остались установлены, хотя ваш список пакетов их исключает"
 
 msgid "Support the project"
 msgstr "Поддержать проект"
@@ -363,6 +369,9 @@ msgstr "Роутер устанавливает обновление. Не от�
 
 msgid "The router restarted after installing the packages."
 msgstr "После установки пакетов роутер перезагрузился."
+
+msgid "The router restarts now."
+msgstr "Роутер сейчас перезагрузится."
 
 msgid "The router restarts. The page opens again when it is back."
 msgstr "Роутер перезагружается. Страница откроется снова, когда он вернётся."
@@ -502,6 +511,12 @@ msgstr "не удалось удалить"
 msgid "failed: %s"
 msgstr "ошибка: %s"
 
+msgid "kept, because its replacement could not be reinstalled"
+msgstr "оставлен, потому что его замену не удалось переустановить"
+
+msgid "kept, because its replacement was not installed"
+msgstr "оставлен, потому что его замена не установлена"
+
 msgid "kept, because not every package could be installed"
 msgstr "оставлен, потому что установить удалось не все пакеты"
 
@@ -513,6 +528,9 @@ msgstr "нет связи"
 
 msgid "no connection to GitHub"
 msgstr "нет связи с GitHub"
+
+msgid "not a valid package name"
+msgstr "недопустимое имя пакета"
 
 msgid "not enough space"
 msgstr "не хватает места"

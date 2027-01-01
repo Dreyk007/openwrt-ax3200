@@ -7,8 +7,8 @@
 
 'use strict';
 
-import { readfile, writefile, unlink, mkdir, stat, lstat, lsdir } from 'fs';
-import { q, run, read_json, write_json, log as common_log, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE } from 'fwupdate.common';
+import { readfile, unlink, mkdir, stat, lstat, lsdir, dirname } from 'fs';
+import { q, run, run_out, read_json, write_json, write_text, parse_json, log as common_log, DIR, ETC, LIST, RESTORE, KEYS, REPOS, SNAPSHOT, WORLD_BEFORE, own_pid } from 'fwupdate.common';
 import { installed, tag_key, protected_packages } from 'fwupdate.build';
 import { is_off, turn_on } from 'fwupdate.onoff';
 
@@ -32,6 +32,10 @@ const DELAYS = [ 60, 120, 300, 600 ];
 const LATER = 1800;
 const ACTIVE = [ 'pending', 'waiting', 'running' ];
 const APK = 'apk --wait 120 --force-missing-repositories';
+// The variants of the packages without which the router has no DNS, DHCP or Wi-Fi
+const SERVICES = [ /^dnsmasq/, /^odhcpd/, /^(wpad|hostapd)/ ];
+const SERVICE_HELPER = [ 'hostapd-common', 'hostapd-utils' ];
+const RESTORE_PID = DIR + '/restore.pid';
 
 function log(msg) {
 	system([ 'logger', '-t', 'fwupdate', 'packages: ' + msg ]);
@@ -47,8 +51,12 @@ function parse_entry(line) {
 	return m ? { entry: line, conflict: m[1] == '!', name: m[2], tag: m[3] || '', rest: m[4] || '' } : null;
 }
 
+function parse_world(text) {
+	return filter(map(split(text || '', /\s+/), parse_entry), (e) => e != null);
+}
+
 function world(file) {
-	return filter(map(split(readfile(file) || '', /\s+/), parse_entry), (e) => e != null);
+	return parse_world(readfile(file));
 }
 
 function names(entries) {
@@ -60,16 +68,38 @@ function names(entries) {
 }
 
 // installed packages and their versions
-function installed_db() {
+function installed_db(file) {
 	const db = {};
 	let name;
-	for (let l in split(readfile(DB) || '', '\n')) {
+	for (let l in split(readfile(file || DB) || '', '\n')) {
 		if (substr(l, 0, 2) == 'P:')
 			name = substr(l, 2);
 		else if (substr(l, 0, 2) == 'V:' && name)
 			db[name] = substr(l, 2);
 	}
 	return db;
+}
+
+// A list that lacks most of the image's packages is no router's world: it came back empty or
+// cut from the flash. A user who removed a few packages of the image keeps a usable list.
+function usable(text) {
+	const rom = names(world(ROM + WORLD)), cur = names(parse_world(text));
+	let have = 0;
+	for (let n in rom)
+		if (cur[n])
+			have++;
+	const total = length(keys(rom));
+	return total == 0 || have * 2 > total;
+}
+
+// The image's list without what is not installed, plus every installed package it lacks
+function repaired() {
+	const db = installed_db(), rom = world(ROM + WORLD), rn = names(rom);
+	const lines = map(filter(rom, (e) => e.conflict || db[e.name]), (e) => e.entry);
+	for (let n in keys(db))
+		if (!(n in rn))
+			push(lines, n);
+	return join('\n', lines) + '\n';
 }
 
 // the names each installed package provides besides its own (dnsmasq-full: dnsmasq)
@@ -85,12 +115,117 @@ function provides_db() {
 	return prov;
 }
 
+// Does the package index lack this package? Not when apk could not be asked.
+function gone_from_index(name) {
+	const r = run_out('apk query --fields name --format json -- ' + q(name)), a = parse_json(r[1]);
+	return r[0] == 0 && type(a) == 'array' && !length(a);
+}
+
 function package_files(name) {
 	return filter(split(readfile(PKG_LISTS + name + '.list') || '', '\n'), length);
 }
 
+function norm_file(p) {
+	return (substr(p, 0, 1) == '/') ? p : '/' + p;
+}
+
+function wanted(a) {
+	return a.conflict ? (a.entry || ('!' + a.name + (a.tag || ''))) : a.name + (a.tag || '');
+}
+
+// The scripts of the first boot delete themselves when they have run: that they are missing is
+// no loss, and a copy from /rom would set the router up again at the next boot.
+function runs_once(f) {
+	return index(f, '/etc/uci-defaults/') == 0;
+}
+
+// Is every file of the installed package there?
+function whole(name) {
+	for (let f in map(package_files(name), norm_file))
+		if (!runs_once(f) && lstat(f) == null)
+			return false;
+	return true;
+}
+
+// apk's exit code is not 0 when only a script of a package failed: the planned result counts
+function outcome(out, adds, removes) {
+	let script = false;
+	for (let line in split(out || '', '\n')) {
+		if (!match(line, /^ERROR: /))
+			continue;
+		script = true;
+		if (!match(line, /^ERROR: lib\/apk\/exec\//))
+			return false;
+	}
+	if (!script)
+		return false;
+	const db = installed_db();
+	for (let n in adds)
+		if (!db[n] || !whole(n))
+			return false;
+	for (let n in removes)
+		if (db[n])
+			return false;
+	return true;
+}
+
+// After a failed transaction or a power loss the files of an installed image package can be
+// gone with the package that was removed over them: copy what /rom has back and start its
+// service. Only the image's own version: a different installed version is left alone.
+function restore_files() {
+	const image = installed_db(ROM + DB), now = installed_db();
+	for (let n in keys(image)) {
+		if (now[n] != image[n])
+			continue;
+		let svc = null, copied = false;
+		for (let f in split(readfile(ROM + PKG_LISTS + n + '.list') || '', '\n')) {
+			const m = match(f, /^\/etc\/init\.d\/([^\/]+)$/);
+			if (m)
+				svc = m[1];
+			// a file of the image's own /rom directory is not a file of the live root
+			if (length(f) && index(f, ROM + '/') != 0 && !runs_once(f) && lstat(f) == null && lstat(ROM + f) != null) {
+				system('mkdir -p ' + q(dirname(f)) + ' && cp -a ' + q(ROM + f) + ' ' + q(f));
+				copied = true;
+			}
+		}
+		if (svc && copied && stat('/etc/init.d/' + svc) != null) {
+			system([ '/etc/init.d/' + svc, 'enable' ]);
+			system([ '/etc/init.d/' + svc, 'start' ]);
+		}
+	}
+}
+
+function restore_mine() {
+	const pid = trim(readfile(RESTORE_PID) || '');
+	return !length(pid) || pid == own_pid();
+}
+
 function is_protected(name) {
 	return name in PROTECTED;
+}
+
+// file -> the image package that owns it (installed and in the world, not protected)
+function image_files(rom, installed, in_world) {
+	const t = {};
+	for (let e in rom) {
+		const n = e.name;
+		if (e.conflict || is_protected(n) || !installed[n] || !in_world[n])
+			continue;
+		for (let f in package_files(n))
+			t[norm_file(f)] = n;
+	}
+	return t;
+}
+
+// the image packages whose files a owns, from the table
+function shared_with(a, table) {
+	const out = [];
+	for (let f in package_files(a.name)) {
+		const n = table[norm_file(f)];
+		if (n && n != a.name && !(n in out))
+			push(out, n);
+	}
+	return out;
 }
 
 // rc.common's enabled() without running the init script: banIP's asks rpcd over ubus for the
@@ -103,6 +238,11 @@ function service_enabled(svc) {
 		(!stop || lstat('/etc/rc.d/K' + stop[2] + svc) != null);
 }
 
+// the init scripts of an installed package
+function services(name) {
+	return map(filter(map(package_files(name), (f) => match(f, /^\/etc\/init\.d\/([^\/]+)$/)), (m) => m), (m) => m[1]);
+}
+
 // what the user changed against the image: packages added (with how they came) and removed,
 // and the services of added packages that the user switched off
 function compute() {
@@ -110,6 +250,13 @@ function compute() {
 	const in_rom = names(rom), in_cur = names(cur);
 	const rom_entries = map(rom, (e) => e.entry);
 	const added = [], removed = [], disabled = [];
+	// a package the list saved before had removed, put back into the world by an old restore
+	// and still not installed: it stays removed
+	const prev = read_json(LIST);
+	const was_removed = {};
+	if (type(prev) == 'object' && type(prev.removed) == 'array')
+		for (let n in prev.removed)
+			was_removed[n] = true;
 
 	for (let e in cur) {
 		if (e.conflict ? (e.entry in rom_entries) : in_rom[e.name])
@@ -118,14 +265,10 @@ function compute() {
 			name: e.name, entry: e.entry, conflict: e.conflict, tag: e.tag, version: db[e.name],
 			source: (index(e.rest, '><') == 0) ? 'file' : (e.tag ? 'tag' : 'repo')
 		});
-		for (let f in package_files(e.name)) {
-			const m = match(f, /^\/etc\/init\.d\/([^\/]+)$/);
-			if (m && !service_enabled(m[1]))
-				push(disabled, m[1]);
-		}
+		push(disabled, ...filter(services(e.name), (svc) => !service_enabled(svc)));
 	}
 	for (let e in rom)
-		if (!e.conflict && !in_cur[e.name] && !is_protected(e.name))
+		if (!e.conflict && !is_protected(e.name) && (!in_cur[e.name] || (!db[e.name] && was_removed[e.name])))
 			push(removed, e.name);
 
 	return { added, removed, disabled };
@@ -141,7 +284,8 @@ function save_extra(dir, keep, skip) {
 		const s = readfile(dir + '/' + f);
 		if (s == null || (f in skip) || s == readfile(ROM + dir + '/' + f))
 			continue;
-		writefile(keep + '/' + f, s);
+		if (!write_text(keep + '/' + f, s, false))
+			return null;
 		push(saved, f);
 	}
 	return saved;
@@ -149,10 +293,11 @@ function save_extra(dir, keep, skip) {
 
 // back unless the file is there with content of its own (sysupgrade keeps some of them)
 function restore_extra(keep, dir, files) {
-	for (let f in files || []) {
+	for (let f in (type(files) == 'array') ? files : []) {
 		const s = readfile(keep + '/' + f), cur = readfile(dir + '/' + f);
-		if (s != null && (cur == null || cur == readfile(ROM + dir + '/' + f)))
-			writefile(dir + '/' + f, s);
+		// an empty file is what a power cut leaves, not the user's choice
+		if (s != null && (cur == null || !length(cur) || cur == readfile(ROM + dir + '/' + f)))
+			write_text(dir + '/' + f, s, true);
 	}
 }
 
@@ -160,21 +305,25 @@ export function save() {
 	const l = compute();
 	mkdir(ETC);
 	l.keys = save_extra('/etc/apk/keys', KEYS, []);
+	if (l.keys == null)
+		return null;
 	// the official repositories come with the new image and its version
 	l.repos = save_extra(REPOS_DIR, REPOS, [ 'distfeeds.list' ]);
+	if (l.repos == null)
+		return null;
 	l.saved = time();
 	l.release = release();
-	write_json(LIST, l);
-	return l;
+	return write_json(LIST, l, true) ? l : null;
 };
 
 function state() {
-	return read_json(RESTORE);
+	const st = read_json(RESTORE);
+	return (type(st) == 'object') ? st : null;
 }
 
 function set_state(st) {
 	mkdir(ETC);
-	write_json(RESTORE, st);
+	return write_json(RESTORE, st, true);
 }
 
 export function boot() {
@@ -190,6 +339,8 @@ export function boot() {
 		log('the packages kept for ' + st.target + ' are installed once the router is online');
 		return 0;
 	}
+	if (st.state == 'pending' && !st.attempts && st.target && st.target == release() && read_json(LIST))
+		return 0;
 	// any other flash: an update to another release (e.g. after the requested one failed), or
 	// one made another way, which leaves the packages alone; an earlier result is out of date
 	unlink(RESTORE);
@@ -287,10 +438,6 @@ function apk_reason(out) {
 	return 'error';
 }
 
-function wanted(a) {
-	return a.conflict ? a.entry : a.name + a.tag;
-}
-
 // the world of the new image without the removals and with the additions
 function target_world(cur, removes, adds) {
 	const lines = [];
@@ -317,8 +464,30 @@ function same_world(a, b) {
 function put_world(content) {
 	if (world_expected != null && !same_world(readfile(WORLD), world_expected))
 		die(WORLD_CHANGED);
-	writefile(WORLD, content);
+	if (!write_text(WORLD, content, false))
+		die('could not write ' + WORLD);
 	world_expected = content;
+}
+
+function clear_cache() {
+	system('rm -f /var/cache/apk/*.apk');
+}
+
+// Download the packages before the transaction: apk 3.0.5 caches them and touches nothing
+// until the last one is there. The cache is RAM; clear it after every attempt. An apk that
+// does not know the cache options falls back to the old way, downloading during the add.
+function apk_add() {
+	const t = run(APK + ' --cache-packages --cache-predownload add');
+	if (t[0] != 0 && match(t[1], /unrecognized option/)) {
+		log('apk does not know --cache-packages/--cache-predownload, installing during the transaction');
+		return run(APK + ' add');
+	}
+	if (t[0] != 0 && match(t[1], /No space left|ENOSPC/) && !match(t[1], /unexpected end of file|exited with error 1|exited with error 4/) && !match(t[1], /Installing|Purging|Executing|Reinstalling|Upgrading|Downgrading|Replacing/)) {
+		clear_cache();
+		log('not enough room for the package cache, installing during the transaction');
+		return run(APK + ' add');
+	}
+	return t;
 }
 
 function simulate(cur, removes, adds) {
@@ -326,18 +495,37 @@ function simulate(cur, removes, adds) {
 	return run(APK + ' add --simulate');
 }
 
-// back to the world of the image and to its packages, after a failed transaction, unless
-// someone else changed the world meanwhile
-function revert(before) {
+// Back to the world of the image and to its packages, after a failed transaction, unless
+// someone else changed the world meanwhile. A removed package that is gone is left out of
+// the world only when the index cannot get it (the -ru names); everything else goes back
+// into the world and is installed again. The index is there: call this after apk update.
+// False when the world could not be written: only then world.before is still needed. A package
+// that did not come back is in the world, the next apk add installs it.
+function revert(before, removed) {
 	if (world_expected != null && !same_world(readfile(WORLD), world_expected))
-		return;
-	writefile(WORLD, before);
-	world_expected = before;
+		return true;
+	const db = installed_db(), gone = {};
+	for (let n in removed || [])
+		if (!db[n] && gone_from_index(n))
+			gone[n] = true;
+	const base = usable(before) ? before : repaired();
+	const entries = filter(map(split(base || '', /\s+/), parse_entry),
+		(e) => e != null && (e.conflict || !(e.name in gone)));
+	if (!write_text(WORLD, join('\n', map(entries, (e) => e.entry)) + '\n', false))
+		return false;
+	world_expected = readfile(WORLD);
 	run(APK + ' add');
+	restore_files();
+	return true;
 }
 
+// The copies of /etc/config from before the attempt; a file that an earlier attempt changed keeps
+// its first copy. Made beside the old ones and renamed, so that a power cut or a full flash cannot
+// leave empty files that pass for the user's settings.
 function snapshot() {
-	system('rm -rf ' + SNAPSHOT + ' && mkdir -p ' + SNAPSHOT + ' && cp -a /etc/config/. ' + SNAPSHOT + '/');
+	const tmp = SNAPSHOT + '.new';
+	system('rm -rf ' + tmp + '; mkdir -p ' + tmp + ' ' + SNAPSHOT + ' && cp -a /etc/config/. ' + tmp + '/ && cp -a ' +
+		SNAPSHOT + '/. ' + tmp + '/ && sync && rm -rf ' + SNAPSHOT + ' && mv ' + tmp + ' ' + SNAPSHOT + ' && sync; rm -rf ' + tmp);
 }
 
 // dropped: the files in /etc/config of the packages the restore removed
@@ -353,59 +541,114 @@ function changed_configs(dropped) {
 			continue;
 		push(changed, f);
 	}
+	// only the copies of the changed files stay: what the user edits before the next attempt
+	// is then not taken for a change of the packages
+	for (let f in lsdir(SNAPSHOT) || [])
+		if (!(f in changed))
+			system([ 'rm', '-rf', SNAPSHOT + '/' + f ]);
+	if (!length(changed))
+		system('rm -rf ' + SNAPSHOT);
 	return changed;
 }
 
-// the removals and additions that apk accepts; what does not fit goes to res.failed
+// The removals and additions that apk accepts; what does not fit goes to res.failed.
 function fit(cur, removes, adds, res) {
+	// a variant installed from a file does not come back by itself: until then the image's stays
+	const kept = filter(removes, (n) => length(filter(SERVICES, (s) =>
+		match(n, s) &&
+		length(filter(res.manual, (m) => !(m.name in SERVICE_HELPER) && match(m.name, s))) &&
+		!length(filter(adds, (a) => !a.conflict && !(a.name in SERVICE_HELPER) && match(a.name, s))))));
+	for (let n in kept)
+		push(res.failed, { name: n, action: 'remove', reason: 'replacement', message: '' });
+	removes = filter(removes, (n) => !(n in kept));
 	if (simulate(cur, removes, adds)[0] == 0)
 		return [ removes, adds ];
 
-	// first the packages that install on their own, then those that need one of the user's
-	// removals: a replacement such as another wpad variant
-	const ok_adds = [], ok_removes = [], need = [];
-	for (let a in adds) {
-		const t = simulate(cur, [], [ ...ok_adds, a ]);
+	// The names in the world that nobody has any more go first: two of them (the -ru names a
+	// router broken by R19 left) must not keep every addition from fitting.
+	const idb = installed_db();
+	const ok_adds = [], ok_removes = filter(removes, (n) => !idb[n] && gone_from_index(n)), need = [];
+	let missing = false;
+
+	// First the packages that install on their own, then those that need one of the user's
+	// removals: a replacement such as another wpad variant. A !name entry is decided last and
+	// never leads to a removal.
+	for (let a in filter(adds, (a) => !a.conflict)) {
+		const t = simulate(cur, ok_removes, [ ...ok_adds, a ]);
 		if (t[0] == 0)
 			push(ok_adds, a);
 		else
 			push(need, [ a, t[1] ]);
 	}
 	for (let x in need) {
+		// the removal for the package before may have made room for this one too
+		if (simulate(cur, ok_removes, [ ...ok_adds, x[0] ])[0] == 0) {
+			push(ok_adds, x[0]);
+			continue;
+		}
 		let found = null;
-		for (let n in removes) {
-			if (simulate(cur, [ ...ok_removes, n ], [ ...ok_adds, x[0] ])[0] == 0) {
+		for (let n in removes)
+			if (!(n in ok_removes) && simulate(cur, [ ...ok_removes, n ], [ ...ok_adds, x[0] ])[0] == 0) {
 				found = n;
 				break;
 			}
-		}
 		if (found == null) {
-			push(res.failed, { name: x[0].name, action: x[0].conflict ? 'conflict' : 'install', reason: apk_reason(x[1]), message: apk_error(x[1]) });
+			push(res.failed, { name: x[0].name, action: 'install', reason: apk_reason(x[1]), message: apk_error(x[1]) });
+			missing = true;
 			continue;
 		}
 		push(ok_adds, x[0]);
-		if (!(found in ok_removes))
-			push(ok_removes, found);
+		push(ok_removes, found);
 	}
-	// the other removals are the user's own choice, but one of them may belong to a replacement
-	// that failed: then the package of the image stays
 	for (let n in removes) {
 		if (n in ok_removes)
 			continue;
-		const t = length(res.failed) ? null : simulate(cur, [ ...ok_removes, n ], ok_adds);
+		const t = missing ? null : simulate(cur, [ ...ok_removes, n ], ok_adds);
 		if (t && t[0] == 0)
 			push(ok_removes, n);
 		else
 			push(res.failed, { name: n, action: 'remove', reason: t ? apk_reason(t[1]) : 'skipped', message: t ? apk_error(t[1]) : '' });
 	}
+	for (let a in filter(adds, (a) => a.conflict)) {
+		const t = simulate(cur, ok_removes, [ ...ok_adds, a ]);
+		if (t[0] == 0)
+			push(ok_adds, a);
+		else
+			push(res.failed, { name: a.name, action: 'conflict', reason: apk_reason(t[1]), message: apk_error(t[1]) });
+	}
 	return [ ok_removes, ok_adds ];
+}
+
+function db_changed(a, b) {
+	for (let n in keys(b))
+		if (!a[n])
+			return true;
+	for (let n in keys(a))
+		if (!b[n])
+			return true;
+	return false;
+}
+
+// the files in /etc/config of a package that is removed
+function drop_configs(n, dropped) {
+	for (let f in package_files(n)) {
+		const m = match(f, /^\/etc\/config\/([^\/]+)$/);
+		if (m)
+			dropped[m[1]] = true;
+	}
 }
 
 // One attempt; 2 means no connection, so that the caller tries again later. early: soon after a
 // boot that does not mean that there is no internet, the state stays pending
 function restore_once(early) {
 	const st = state() || {};
+	if (st.state == null)
+		st.state = 'pending';
 	const l = read_json(LIST);
+	const boot_id = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
+	// a transaction mark of an earlier attempt of this boot: the packages may have changed
+	// without a result, so the router must restart even when this attempt changes nothing
+	const tx_mark = (st.tx_boot_id && st.tx_boot_id == boot_id) ? st.tx_boot_id : null;
 	const no_connection = (error) => {
 		st.phase = null;
 		st.state = early ? 'pending' : 'waiting';
@@ -413,8 +656,17 @@ function restore_once(early) {
 			st.attempts--;
 		else
 			st.error = error;
+		clear_cache();
 		set_state(st);
 		return 2;
+	};
+	const failed = (error) => {
+		st.state = 'failed';
+		st.phase = null;
+		st.error = error;
+		clear_cache();
+		set_state(st);
+		return 1;
 	};
 
 	// the state stays pending or waiting while the connection is checked: until the packages
@@ -424,40 +676,74 @@ function restore_once(early) {
 	st.phase = 'connecting';
 	st.next = null;
 	delete st.next_up;
-	set_state(st);
-
-	if (!l) {
-		st.state = 'failed';
-		st.phase = null;
-		st.error = 'no list of packages';
-		set_state(st);
-		return 1;
+	if (!set_state(st)) {
+		log('could not save the restore state, trying again later');
+		return 2;
 	}
+
+	if (!l || type(l) != 'object')
+		return failed('no list of packages');
+	// one clean list: what the saved list really says, and what is left out
+	const removed_names = [], added = [], bad = [];
+	if (type(l.removed) == 'array')
+		for (let n in l.removed)
+			if (type(n) == 'string' && length(n) && substr(n, 0, 1) != '-' && !match(n, /[[:space:]]/))
+				push(removed_names, n);
+	if (type(l.added) == 'array')
+		for (let a in l.added) {
+			if (type(a) != 'object' || type(a.name) != 'string' || !length(a.name) ||
+			    match(wanted(a), /^-|[[:space:]]/)) {
+				push(bad, a);
+				continue;
+			}
+			push(added, a);
+		}
+	// A cache left by an earlier attempt (or an older updater) must not decide this one.
+	clear_cache();
 
 	// a run cut short by a power loss left its world behind
 	const prev = readfile(WORLD_BEFORE);
 	world_expected = null;
-	if (prev != null)
-		revert(prev);
 
-	restore_extra(KEYS, '/etc/apk/keys', l.keys);
-	restore_extra(REPOS, REPOS_DIR, l.repos);
+	restore_extra(KEYS, '/etc/apk/keys', type(l.keys) == 'array' ? l.keys : []);
+	restore_extra(REPOS, REPOS_DIR, type(l.repos) == 'array' ? l.repos : []);
 
 	const u = run('apk --wait 120 update --timeout 20');
 	st.phase = null;
+	if (!restore_mine())
+		return 0;
+	// The user may have cancelled (or dismissed) while apk update ran: an image of R17 to R19
+	// has no stop_service() to end this process, and the attempt must not overwrite that.
+	if (!((state() || {}).state in ACTIVE)) {
+		clear_cache();
+		return 0;
+	}
 	if (!match(u[1], /OK: [1-9][0-9]* distinct packages available/)) {
 		log('no connection to the package repositories, trying again later');
 		return no_connection(apk_error(u[1]));
 	}
+	// Now the index is there: put the removed packages back into the world, except those
+	// apk cannot get any more (the -ru names that exist only in the image).
+	if (prev != null)
+		revert(prev, removed_names);
 	st.state = 'running';
-	set_state(st);
+	if (!set_state(st)) {
+		log('could not save the restore state, trying again later');
+		return 2;
+	}
 
-	const db = installed_db(), before = readfile(WORLD), cur = world(WORLD), in_cur = names(cur);
-	const res = { installed: [], deps: 0, removed: [], replaced: [], disabled: [], failed: [], manual: [], changed: [], wanted: [] };
-	const removes = filter(l.removed, (n) => in_cur[n] && db[n] && !is_protected(n));
+	const db = installed_db();
+	// A world that came back empty or cut from the flash is never applied: start from the
+	// image's list and every installed package the image does not have.
+	let before = readfile(WORLD);
+	if (!usable(before))
+		before = repaired();
+	const cur = parse_world(before), in_cur = names(cur);
+	const res = { installed: [], deps: 0, removed: [], replaced: [], disabled: [], failed: [], manual: [], changed: [] };
+	let removes = filter(removed_names, (n) => in_cur[n] && !is_protected(n));
 	const adds = [], dropped = {};
 
-	for (let a in l.added) {
+	for (let a in added) {
 		if (a.source == 'file') {
 			if (!db[a.name])
 				push(res.manual, { name: a.name, version: a.version });
@@ -465,34 +751,74 @@ function restore_once(early) {
 		else if (a.conflict || !db[a.name] || !in_cur[a.name])
 			push(adds, a);
 	}
+	for (let a in bad)
+		push(res.failed, {
+			name: (type(a) == 'object' && type(a.name) == 'string' && length(a.name)) ? a.name : sprintf('%J', a),
+			action: 'install', reason: 'invalid', message: ''
+		});
+	// An addition that owns the files of a package of the image replaces it, also when the
+	// list (saved on a router broken by R19) does not name the removal. A package that is
+	// already installed is compared before the first transaction: removing the image's
+	// package there would delete the files they share before the reinstall.
+	const rom = world(ROM + WORLD);
+	const file_replaced = {}, reinstall = {};
+	const table = image_files(rom, db, in_cur);
+	for (let a in added) {
+		if (a.conflict || a.source == 'file' || !db[a.name])
+			continue;
+		for (let n in shared_with(a, table)) {
+			file_replaced[n] = a.name;
+			reinstall[a.name] = true;
+			removes = filter(removes, (x) => x != n);
+		}
+	}
 
-	writefile(WORLD_BEFORE, before);
+	// Before the world is touched: the world before the attempt and the state are complete on
+	// the flash, and a repaired world replaces the unusable one.
+	if (!write_text(WORLD_BEFORE, before, true) || !set_state(st)) {
+		log('could not save the restore state, trying again later');
+		return 2;
+	}
+	if (readfile(WORLD) != before && !write_text(WORLD, before, true)) {
+		log('could not write ' + WORLD);
+		return failed('could not write ' + WORLD);
+	}
 	world_expected = before;
+	snapshot();
 	try {
 		const plan = fit(cur, removes, adds, res);
-		if (length(plan[0]) || length(plan[1])) {
+		// a package in the world that an earlier failure took and that did not come back counts too
+		if (length(plan[0]) || length(plan[1]) || length(filter(keys(in_cur), (n) => !db[n]))) {
+			// the mark stays if this attempt is stopped after the transaction and before
+			// its result: the next attempt then restarts the router
+			st.tx_boot_id = boot_id;
+			if (!set_state(st)) {
+				log('could not save the restore state, trying again later');
+				if (revert(before, removed_names))
+					unlink(WORLD_BEFORE);
+				changed_configs(dropped);
+				return 2;
+			}
 			put_world(target_world(cur, plan[0], plan[1]));
-			snapshot();
 			// apk deletes the file lists of the packages it removes
 			for (let n in plan[0])
-				for (let f in package_files(n)) {
-					const m = match(f, /^\/etc\/config\/([^\/]+)$/);
-					if (m)
-						dropped[m[1]] = true;
-				}
-			const t = run(APK + ' add');
-			if (t[0] != 0) {
-				revert(before);
-				unlink(WORLD_BEFORE);
+				drop_configs(n, dropped);
+			const t = apk_add();
+			const planned = map(filter(plan[1], (a) => !a.conflict), (a) => a.name);
+			if (t[0] != 0 && !outcome(t[1], planned, plan[0])) {
+				const back = revert(before, removed_names);
+				if (!tx_mark && !db_changed(db, installed_db()))
+					delete st.tx_boot_id;
+				changed_configs(dropped);
+				system('sync');
+				if (back)
+					unlink(WORLD_BEFORE);
 				const error = apk_error(t[1]);
 				log('installing the packages failed: ' + replace(error, '\n', ' '));
-				if (apk_reason(t[1]) == 'network')
-					return no_connection(error);
-				st.state = 'failed';
-				st.error = error;
-				set_state(st);
-				return 1;
+				return (apk_reason(t[1]) == 'network') ? no_connection(error) : failed(error);
 			}
+			if (t[0] != 0)
+				log('apk reported an error, the packages are in place: ' + replace(apk_error(t[1]), '\n', ' '));
 			// an apk of the user that ran just before this one may have replaced the world
 			if (!same_world(readfile(WORLD), world_expected))
 				die(WORLD_CHANGED);
@@ -500,57 +826,182 @@ function restore_once(early) {
 		else {
 			put_world(before);
 		}
-		for (let a in plan[1])
-			push(res.wanted, a.name);
+
+		// After the first transaction the state to go back to is the new one: a failure or a
+		// power loss in the second transaction must not undo what the first installed.
+		const after = readfile(WORLD);
+		world_expected = after;
+		before = after;
+
+		// A kept package that is installed and owns the files of an image package: the image's
+		// package goes and the kept one is reinstalled, in a second transaction. apk downloads a
+		// package that it only reinstalls when the image's package is gone already, and a broken
+		// download would leave the router without both: it has to be in the cache before.
+		const now0 = installed_db(), in_world = names(world(WORLD));
+		const table2 = image_files(rom, now0, in_world);
+		for (let a in added) {
+			if (a.conflict || a.source == 'file' || !now0[a.name])
+				continue;
+			for (let n in shared_with(a, table2)) {
+				if (!(n in file_replaced))
+					file_replaced[n] = a.name;
+				reinstall[a.name] = true;
+			}
+		}
+		if (length(reinstall)) {
+			const w = world(WORLD), wn = names(w), drop = [], entries = [];
+			for (let n in keys(file_replaced))
+				if (now0[n] && wn[n] && !(n in drop))
+					push(drop, n);
+			for (let a in added) {
+				if (!reinstall[a.name])
+					continue;
+				// the entry as it stands in the world: odhcpd@two and odhcpd=<version> stay
+				let e = null;
+				for (let x in w)
+					if (!x.conflict && x.name == a.name) {
+						e = x.entry;
+						break;
+					}
+				push(entries, e || wanted(a));
+			}
+			if (length(drop)) {
+				if (st.tx_boot_id != boot_id) {
+					st.tx_boot_id = boot_id;
+					if (!set_state(st))
+						die('could not save the restore state');
+				}
+				if (after != readfile(WORLD_BEFORE) && !write_text(WORLD_BEFORE, after, true))
+					die('could not save the list of packages');
+				const reinstalled = map(entries, (e) => { const pe = parse_entry(e); return pe ? pe.name : e; });
+				let t = run(APK + ' --cache-packages cache download -- ' + join(' ', map(entries, q)));
+				if (t[0] == 0) {
+					put_world(target_world(w, drop, []));
+					for (let n in drop)
+						drop_configs(n, dropped);
+					// the image's package switches the service off that both bring, and a
+					// reinstall does not switch it on again
+					const on = [];
+					for (let n in reinstalled)
+						push(on, ...filter(services(n), service_enabled));
+					t = run(APK + ' --cache-packages add --force-reinstall -- ' + join(' ', map(entries, q)));
+					for (let svc in on)
+						system([ '/etc/init.d/' + svc, 'enable' ]);
+				}
+				// whatever fit() said about them is out of date
+				res.failed = filter(res.failed, (f) => !(f.action == 'remove' && f.name in drop));
+				if (t[0] != 0 && !outcome(t[1], reinstalled, drop)) {
+					const error = apk_error(t[1]);
+					log('reinstalling the kept packages failed: ' + replace(error, '\n', ' '));
+					// leave both packages: the image's package and its replacement
+					put_world(after);
+					run(APK + ' add');
+					restore_files();
+					system('sync');
+					for (let n in drop) {
+						delete file_replaced[n];
+						push(res.failed, { name: n, action: 'remove', reason: 'shared', message: error });
+					}
+					const left = installed_db();
+					for (let n in reinstalled)
+						if (!left[n])
+							push(res.failed, { name: n, action: 'install', reason: apk_reason(t[1]), message: error });
+				}
+				else {
+					if (t[0] != 0)
+						log('apk reported an error, the packages are in place: ' + replace(apk_error(t[1]), '\n', ' '));
+					if (!same_world(readfile(WORLD), world_expected))
+						die(WORLD_CHANGED);
+				}
+			}
+		}
 	}
 	catch (e) {
 		const msg = e.message || ('' + e);
-		unlink(WORLD_BEFORE);
 		if (msg == WORLD_CHANGED) {
 			// what the user installed or removed stays; the next attempt starts from it
+			if (!tx_mark && !db_changed(db, installed_db()))
+				delete st.tx_boot_id;
+			changed_configs(dropped);
+			system('sync');
+			unlink(WORLD_BEFORE);
 			st.state = 'waiting';
 			st.error = msg;
-			set_state(st);
 			log(msg + ', trying again later');
+			clear_cache();
+			set_state(st);
 			return 2;
 		}
-		revert(before);
-		st.state = 'failed';
-		st.error = msg;
-		set_state(st);
-		log('installing the packages failed: ' + st.error);
-		return 1;
+		const back = revert(before, removed_names);
+		if (!tx_mark && !db_changed(db, installed_db()))
+			delete st.tx_boot_id;
+		changed_configs(dropped);
+		system('sync');
+		if (back)
+			unlink(WORLD_BEFORE);
+		log('installing the packages failed: ' + msg);
+		return failed(msg);
 	}
+	system('sync');
 	unlink(WORLD_BEFORE);
 
 	const now = installed_db();
+	// apk may have replaced a package of the image although fit() had left its removal
+	res.failed = filter(res.failed, (f) => f.action != 'remove' || now[f.name]);
+	// Compare with the state before the restore, not with this attempt: after a failure or
+	// a power loss the next attempt must still report what the first one installed and
+	// removed. The image's own database under /rom is that state; without it, this attempt's.
+	const image_db = installed_db(ROM + DB);
+	const base = length(image_db) ? image_db : db;
+	const added_names = {};
+	for (let a in added)
+		if (!a.conflict)
+			added_names[a.name] = true;
 	for (let n in keys(now)) {
-		if (db[n])
+		if (base[n])
 			continue;
-		if (n in res.wanted)
+		if (n in added_names)
 			push(res.installed, { name: n, version: now[n] });
 		else
 			res.deps++;
 	}
-	// a package of the image that went because a new one provides it was replaced, not removed
+	// a package of the image that went because a new one provides it or owns its files was
+	// replaced, not removed
 	const prov = provides_db();
-	for (let n in keys(db)) {
+	for (let n in keys(base)) {
 		if (now[n])
 			continue;
-		let by = null;
-		if (!(n in l.removed))
-			for (let i in res.installed)
-				if (n in (prov[i.name] || []))
-					by = i.name;
+		let by = file_replaced[n] || null;
+		if (!by && !(n in removed_names)) {
+			for (let i in keys(now))
+				if (n in (prov[i] || [])) {
+					by = i;
+					break;
+				}
+			if (!by) {
+				const nf = filter(split(readfile(ROM + PKG_LISTS + n + '.list') || '', '\n'), length);
+				if (length(nf))
+					for (let a in added) {
+						if (a.conflict || !now[a.name])
+							continue;
+						for (let f in package_files(a.name))
+							if (index(nf, norm_file(f)) >= 0) {
+								by = a.name;
+								break;
+							}
+						if (by)
+							break;
+					}
+			}
+		}
 		if (by)
 			push(res.replaced, { name: n, by: by });
 		else
 			push(res.removed, n);
 	}
-	delete res.wanted;
 
 	// installing a package enables and starts its service: switch off again what the user had off
-	for (let svc in l.disabled || []) {
+	for (let svc in (type(l.disabled) == 'array') ? l.disabled : []) {
 		if (stat('/etc/init.d/' + svc)) {
 			system([ '/etc/init.d/' + svc, 'stop' ]);
 			system([ '/etc/init.d/' + svc, 'disable' ]);
@@ -558,29 +1009,29 @@ function restore_once(early) {
 		}
 	}
 	res.changed = changed_configs(dropped);
-	// the earlier versions are only worth keeping when a package changed one
-	if (!length(res.changed))
-		system('rm -rf ' + SNAPSHOT);
 	system('rm -f /tmp/luci-indexcache*; rm -rf /tmp/luci-modulecache');
+	clear_cache();
 
 	if (!length(res.failed) && !length(res.manual))
 		st.state = 'done';
-	else if (length(res.failed) && !length(res.installed) && !length(res.removed))
+	else if (length(res.failed) && !length(res.manual) && !length(res.installed) && !length(res.removed))
 		st.state = 'failed';
 	else
 		st.state = 'partial';
+	const changed = db_changed(db, now) || !!tx_mark;
+	delete st.tx_boot_id;
 	st.error = null;
 	st.result = res;
 	st.finished = time();
-	// the router restarts after any change of packages: their services, network protocols
-	// (netifd only reads those when it starts) and firewall rules then start as after a boot
-	const reboot = length(res.installed) || res.deps || length(res.removed) || length(res.replaced);
-	st.reboot = !!reboot;
+	// the router restarts after any change of packages since this boot: their services,
+	// network protocols (netifd only reads those when it starts) and firewall rules then
+	// start as after a boot
+	st.reboot = !!changed;
 	set_state(st);
 	log(sprintf('installed %d, removed %d, not installed %d, to install by hand %d',
 		length(res.installed), length(res.removed), length(res.failed), length(res.manual)));
 
-	if (reboot) {
+	if (changed) {
 		log('restarting the router to start the installed packages');
 		system('(sleep 10; reboot) </dev/null >/dev/null 2>&1 &');
 	}
@@ -614,43 +1065,70 @@ function online() {
 	return false;
 }
 
+function wait_restore(delay) {
+	for (let end = uptime() + delay; uptime() < end && restore_mine(); )
+		sleep(1000);
+}
+
 // Waits delay seconds, or until the connection has worked for SETTLE seconds: then true. While it
 // does not work it is asked for every step seconds.
 function wait_online(delay, step) {
 	const end = uptime() + delay;
 	let since = null;
 	for (let now = uptime(); now < end; now = uptime()) {
+		if (!restore_mine())
+			return false;
 		if (!online())
 			since = null;
 		else if (since == null)
 			since = now;
 		else if (now - since >= SETTLE)
 			return true;
-		sleep(int(min((since == null) ? step : 3, end - now) * 1000));
+		wait_restore(min((since == null) ? step : 3, end - now));
 	}
 	return false;
 }
 
+// A restore that waits to run: the state says so, or a power loss left world.before and the
+// saved list without restore.json
+function pending_restore() {
+	const st = state() || {};
+	if (st.state in ACTIVE)
+		return true;
+	return st.state == null && readfile(WORLD_BEFORE) != null && read_json(LIST) != null;
+}
+
 export function restore() {
-	const active = () => ((state() || {}).state in ACTIVE);
+	const active = () => pending_restore();
+	mkdir(DIR);
+	if (!write_text(RESTORE_PID, own_pid(), false))
+		unlink(RESTORE_PID);
 
 	// After a boot the connection and the encrypted DNS need up to a minute: start as soon as they
 	// work. Only without them at BOOT_WAIT there is no internet.
 	for (let left = BOOT_WAIT - uptime(); left > 0; left = BOOT_WAIT - uptime()) {
-		announce(int(left));
-		if (wait_online(left, 3) && (!active() || restore_once(true) != 2))
+		if (!restore_mine())
 			return 0;
+		announce(int(left));
+		if (wait_online(left, 3)) {
+			if (!active() || restore_once(true) != 2)
+				return 0;
+		}
 	}
 
 	for (let n = 0; active(); n++) {
+		if (!restore_mine())
+			return 0;
 		const connected = online();
 		if (restore_once() != 2)
+			return 0;
+		if (!restore_mine())
 			return 0;
 		const delay = n < length(DELAYS) ? DELAYS[n] : LATER;
 		announce(delay);
 		// with a connection it was the repositories that failed: leave them alone until then
 		if (connected)
-			sleep(delay * 1000);
+			wait_restore(delay);
 		else
 			wait_online(delay, 15);
 	}
@@ -667,7 +1145,10 @@ export function retry() {
 	const st = state() || {};
 	if (st.state == 'running')
 		return 0;
-	set_state({ state: 'pending', target: st.target || release(), since: time(), attempts: 0, result: st.result });
+	const next = { state: 'pending', target: st.target || release(), since: time(), attempts: 0, result: st.result };
+	if (st.tx_boot_id)
+		next.tx_boot_id = st.tx_boot_id;
+	set_state(next);
 	restart_service();
 	return 0;
 };
@@ -718,9 +1199,7 @@ export function list() {
 export function request(tag) {
 	if (!tag_key(tag || ''))
 		return false;
-	save();
-	set_state({ state: 'requested', target: tag, requested: time() });
-	return true;
+	return !!save() && !!set_state({ state: 'requested', target: tag, requested: time() });
 };
 
 export function forget() {
@@ -729,7 +1208,7 @@ export function forget() {
 };
 
 export function pending() {
-	return ((state() || {}).state in ACTIVE) ? 0 : 1;
+	return pending_restore() ? 0 : 1;
 };
 
 export function status() {

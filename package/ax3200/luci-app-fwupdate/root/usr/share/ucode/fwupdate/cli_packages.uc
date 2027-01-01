@@ -15,9 +15,11 @@ export function main(args) {
 	case 'list':
 		print(sprintf('%J\n', packages.list()));
 		return 0;
-	case 'save':
-		print(sprintf('%J\n', packages.save()));
-		return 0;
+	case 'save': {
+		const l = packages.save();
+		print(sprintf('%J\n', l));
+		return l ? 0 : 1;
+	}
 	case 'request':
 		return packages.request(args[1]) ? 0 : 1;
 	case 'forget':

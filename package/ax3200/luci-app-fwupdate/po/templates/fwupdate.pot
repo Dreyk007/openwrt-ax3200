@@ -265,7 +265,13 @@ msgstr ""
 msgid "Skip this release"
 msgstr ""
 
+msgid "Some firmware packages you removed are still installed."
+msgstr ""
+
 msgid "Some of your packages could not be installed."
+msgstr ""
+
+msgid "Still installed, although your package list excludes them"
 msgstr ""
 
 msgid "Support the project"
@@ -359,6 +365,9 @@ msgid "The router is installing the update. Do not unplug it."
 msgstr ""
 
 msgid "The router restarted after installing the packages."
+msgstr ""
+
+msgid "The router restarts now."
 msgstr ""
 
 msgid "The router restarts. The page opens again when it is back."
@@ -499,6 +508,12 @@ msgstr ""
 msgid "failed: %s"
 msgstr ""
 
+msgid "kept, because its replacement could not be reinstalled"
+msgstr ""
+
+msgid "kept, because its replacement was not installed"
+msgstr ""
+
 msgid "kept, because not every package could be installed"
 msgstr ""
 
@@ -509,6 +524,9 @@ msgid "no connection"
 msgstr ""
 
 msgid "no connection to GitHub"
+msgstr ""
+
+msgid "not a valid package name"
 msgstr ""
 
 msgid "not enough space"

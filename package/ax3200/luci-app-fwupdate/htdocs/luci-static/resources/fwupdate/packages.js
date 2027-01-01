@@ -42,6 +42,9 @@ function packageReason(f) {
 	case 'space': return _('not enough space');
 	case 'untrusted': return _('the key of its repository is missing');
 	case 'network': return _('no connection');
+	case 'replacement': return _('kept, because its replacement was not installed');
+	case 'shared': return _('kept, because its replacement could not be reinstalled');
+	case 'invalid': return _('not a valid package name');
 	case 'skipped': return _('kept, because not every package could be installed');
 	default: return (f.action == 'remove') ? _('could not be removed') : _('could not be installed');
 	}
@@ -95,7 +98,7 @@ function notBack(v) {
 		return pk.saved || [];
 	const res = pk.result;
 	if (res) {
-		const failed = (res.failed || []).filter(function(f) { return f.action != 'remove'; });
+		const failed = (res.failed || []).filter(function(f) { return f.action == 'install'; });
 		return failed.map(function(f) { return f.name; })
 			.concat((res.manual || []).map(function(p) { return p.name; }));
 	}
@@ -168,11 +171,13 @@ function doneFolded(res) {
 /* what the restore left for the user: not installed, not removed, to be installed by hand */
 function leftLines(res) {
 	const failed = res.failed || [], hand = res.manual || [];
-	const installs = failed.filter(function(f) { return f.action != 'remove'; });
+	const installs = failed.filter(function(f) { return f.action == 'install'; });
 	const removals = failed.filter(function(f) { return f.action == 'remove'; });
+	const conflicts = failed.filter(function(f) { return f.action == 'conflict'; });
 	return [
 		installs.length ? reasonList(_('Not installed'), installs) : '',
 		removals.length ? reasonList(_('Could not be removed again'), removals) : '',
+		conflicts.length ? packageList(_('Still installed, although your package list excludes them'), conflicts.map(function(f) { return f.name; })) : '',
 		hand.length ? packageList(_('Installed not from a repository (from a file or by a script), install them again by hand'), hand) : ''
 	];
 }
@@ -184,13 +189,16 @@ function leftLines(res) {
 function renderResult(v, pk, button) {
 	const res = pk.result || {};
 	const failed = res.failed || [], hand = res.manual || [];
+	const installs = failed.filter(function(f) { return f.action == 'install'; });
 	const messages = failed.filter(function(f) { return f.message; });
 	const again = (pk.state == 'failed' || failed.length || !pk.result);
 	const problem = (again || hand.length);
 	const items = [];
 
-	const title = E('p', {}, E('strong', (pk.state == 'failed') ? _('Your packages could not be installed.')
-		: failed.length ? _('Some of your packages could not be installed.')
+	const title = E('p', {}, E('strong', (pk.state == 'failed')
+		? (installs.length || !failed.length ? _('Your packages could not be installed.') : _('Some firmware packages you removed are still installed.'))
+		: installs.length ? _('Some of your packages could not be installed.')
+		: failed.length ? _('Some firmware packages you removed are still installed.')
 		: hand.length ? _('Your packages are installed again, except those installed not from a repository.')
 		: _('Your packages are installed again.')));
 	/* trying again only helps with what apk refused, not with packages from a file */
@@ -203,7 +211,7 @@ function renderResult(v, pk, button) {
 		items.push(E('div', { 'class': 'alert-message warning' }, [
 			title,
 			...leftLines(res),
-			failed.some(function(f) { return f.action != 'remove'; })
+			installs.length
 				? E('p', _('"Try again" installs the missing packages once more, e.g. after they appear in the repositories or space is freed.')) : '',
 			buttons
 		]), doneFolded(res));
@@ -213,7 +221,7 @@ function renderResult(v, pk, button) {
 	if (messages.length)
 		items.push(detailsText(messages.map(function(f) { return f.name + ':\n' + f.message; }).join('\n\n')));
 	if (common.rebootPending(v.data))
-		items.push(E('p', { 'class': 'spinning' }, E('strong', _('Your packages are installed. The router restarts now.'))));
+		items.push(E('p', { 'class': 'spinning' }, E('strong', common.restartText(v.data))));
 	else if (pk.reboot && (pk.state == 'done' || pk.state == 'partial'))
 		items.push(E('p', _('The router restarted after installing the packages.')));
 	if (!problem)

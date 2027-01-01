@@ -49,13 +49,15 @@ function namesLine(label, list) {
 /* which packages did not come back; why, and what to do, is on the update page */
 function incompleteContent(pk) {
 	const res = pk.result || {}, failed = res.failed || [], hand = res.manual || [];
-	const installs = failed.filter(function(f) { return f.action != 'remove'; });
+	const installs = failed.filter(function(f) { return f.action == 'install'; });
 	const removals = failed.filter(function(f) { return f.action == 'remove'; });
+	const conflicts = failed.filter(function(f) { return f.action == 'conflict'; });
 
 	return [
 		E('p', {}, E('strong', _('Your packages'))),
 		installs.length ? namesLine(_('Not installed'), installs) : '',
 		removals.length ? namesLine(_('Could not be removed again'), removals) : '',
+		conflicts.length ? namesLine(_('Still installed, although your package list excludes them'), conflicts) : '',
 		hand.length ? namesLine(_('Installed not from a repository (from a file or by a script), install them again by hand'), hand) : '',
 		(!failed.length && !hand.length) ? E('p', _('Your packages could not be installed.')) : '',
 		(failed.length || !hand.length) ? E('p', _('The reasons and the "Try again" button are on the update page.')) : ''
@@ -67,7 +69,7 @@ function packagesContent(pk) {
 	let text;
 
 	if (pk.restarting)
-		text = _('Your packages are installed. The router restarts now.');
+		text = common.restartText({ packages: pk });
 	else if (active && pk.phase == 'connecting')
 		text = _('Checking the connection to the package repositories…');
 	else if (pk.state == 'pending' && pk.next)

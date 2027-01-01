@@ -46,8 +46,22 @@ function read_json(file) {
 }
 
 function write_json(file, data) {
-	writefile(file + '.tmp', sprintf('%J', data));
-	rename(file + '.tmp', file);
+	const s = sprintf('%J', data);
+	const tmp = file + '.tmp';
+	// ucode's writefile() ignores the error of fclose(): compare what is in the file
+	const n = writefile(tmp, s);
+	if (n == null || readfile(tmp) != s) {
+		log('could not write ' + file);
+		unlink(tmp);
+		return;
+	}
+	system('sync');
+	if (!rename(tmp, file)) {
+		log('could not replace ' + file);
+		unlink(tmp);
+		return;
+	}
+	system('sync');
 }
 
 function packages_feature() {

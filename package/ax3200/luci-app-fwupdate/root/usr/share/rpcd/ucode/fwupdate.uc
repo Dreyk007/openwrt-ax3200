@@ -61,7 +61,9 @@ function drop_installed(rs) {
 	const failed = res.failed || [], hand = res.manual || [];
 	const db = '\n' + (readfile(APK_DB) || '');
 	const missing = (p) => index(db, '\nP:' + p.name + '\n') < 0;
-	const failed_left = filter(failed, (f) => f.action != 'install' || missing(f));
+	// an install that failed stays while its package is missing; a removal (or a !name
+	// entry) that failed stays while its package is still installed
+	const failed_left = filter(failed, (f) => (f.action == 'install') ? missing(f) : !missing(f));
 	const hand_left = filter(hand, missing);
 
 	if (length(failed_left) == length(failed) && length(hand_left) == length(hand))
@@ -72,7 +74,7 @@ function drop_installed(rs) {
 		rs.state = 'done';
 		rs.error = null;
 	}
-	write_json(RESTORE, rs);
+	write_json(RESTORE, rs, true);
 }
 
 // The saved packages of a restore that has not run: saved are the names of the added ones (the

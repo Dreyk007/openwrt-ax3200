@@ -57,6 +57,15 @@ export function run(cmd) {
 	return [ p.close(), out ];
 };
 
+// [ exit code, output ] without stderr, for a command whose warnings are not its answer
+export function run_out(cmd) {
+	const p = popen(cmd + ' 2>/dev/null');
+	if (!p)
+		return [ 127, '' ];
+	const out = p.read('all') || '';
+	return [ p.close(), out ];
+};
+
 export function parse_json(s) {
 	try {
 		return json(s);
@@ -99,10 +108,37 @@ export function stop_job(pidfile) {
 	return true;
 };
 
-export function write_json(file, data) {
+// Writes a file through a temporary file: a full flash never replaces a good file by an empty
+// or cut one. With durable the file is synced to the flash before it replaces the old one and
+// after, for the state a power loss must not take with it. False when the write failed.
+function write_file(file, s, durable) {
 	const tmp = file + '.tmp.' + own_pid();
-	writefile(tmp, sprintf('%J', data));
-	rename(tmp, file);
+	// ucode's writefile() returns what fwrite() took and ignores the error of fclose(): compare
+	// what is in the file
+	const n = writefile(tmp, s);
+	if (n == null || readfile(tmp) != s) {
+		log('could not write ' + file);
+		unlink(tmp);
+		return false;
+	}
+	if (durable)
+		system('sync');
+	if (!rename(tmp, file)) {
+		log('could not replace ' + file);
+		unlink(tmp);
+		return false;
+	}
+	if (durable)
+		system('sync');
+	return true;
+};
+
+export function write_json(file, data, durable) {
+	return write_file(file, sprintf('%J', data), durable);
+};
+
+export function write_text(file, s, durable) {
+	return write_file(file, s, durable);
 };
 
 // a value of /proc/meminfo in KiB

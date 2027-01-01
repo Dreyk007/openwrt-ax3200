@@ -186,10 +186,18 @@ function supportLine(url) {
 }
 
 /* BEGIN PACKAGES */
+/* the text while the router restarts: with failed the packages are not all there */
+function restartText(d) {
+	const pk = d && d.packages;
+	return (pk && pk.state == 'failed')
+		? _('The router restarts now.')
+		: _('Your packages are installed. The router restarts now.');
+}
+
 /* a restore that has just ended and restarts the router in a moment */
 function rebootPending(d) {
 	const pk = d && d.packages;
-	return !!(pk && pk.reboot && (pk.state == 'done' || pk.state == 'partial') && d.booted && pk.finished >= d.booted);
+	return !!(pk && pk.reboot && d.booted && pk.finished >= d.booted);
 }
 /* END PACKAGES */
 
@@ -239,12 +247,16 @@ function pingAny(probes) {
  * on; rejects 'down' when it never stopped (sysupgrade returned: it failed) or 'up' when it did
  * not come back in time.
  */
-function waitForRestart(hosts, onStopped) {
+function waitForRestart(hosts, onStopped, cancelled) {
 	const probes = hostProbes(hosts);
 	return new Promise(function(resolve, reject) {
 		let stopped = false, miss = 0, started = Date.now(), stoppedAt = 0;
 		function step() {
+			if (cancelled && cancelled())
+				return;
 			pingAny(probes).then(function(origin) {
+				if (cancelled && cancelled())
+					return;
 				const now = Date.now();
 				if (!stopped) {
 					if (origin) {
@@ -407,7 +419,7 @@ function restoreStep(d) {
 	if (!d || d.off || !pk)
 		return null;
 	if (rebootPending(d))
-		return { key: 'restart', text: _('Your packages are installed. The router restarts now.'), cancel: false, restarting: true };
+		return { key: 'restart', text: restartText(d), cancel: false, restarting: true };
 	if (pk.state == 'pending') {
 		if (pk.phase == 'connecting')
 			return { key: 'connecting', text: _('Checking the connection to the package repositories…'), cancel: true };
@@ -533,7 +545,7 @@ return baseclass.extend({
 	dialogButtons, downloadError, feature, supportLine,
 	waitForRestart, updatePageUrl, showWaitError,
 /* BEGIN PACKAGES */
-	names, rebootPending, restoreStep, createRestoreModal,
+	names, rebootPending, restartText, restoreStep, createRestoreModal,
 	attemptsText, waitingText, waitingButtons, waitingParts, waitingBox,
 /* END PACKAGES */
 	notificationStyle

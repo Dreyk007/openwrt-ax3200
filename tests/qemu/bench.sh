@@ -3453,6 +3453,8 @@ t_fwu_after() {
         { echo "/etc/ax3200_release does not say $FWU_TAG: $(r cat /etc/ax3200_release)"; return 1; }
     [ -z "$(r 'find /etc/uci-defaults -maxdepth 1 -type f -print')" ] ||
         { echo "the first-boot scripts did not finish: $(r 'ls /etc/uci-defaults')"; return 1; }
+    r 'cmp -s /etc/apk/world /rom/etc/apk/world' ||
+        { echo "/etc/apk/world is not the new image's: $(r 'diff -u /rom/etc/apk/world /etc/apk/world | head -n 10')"; return 1; }
     fwu_uci_export wireless > "$W/fwu-uci-after.txt" || return 1
     cmp -s "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" ||
         { echo "the settings changed across the flash:"; diff -u "$W/fwu-uci-before.txt" "$W/fwu-uci-after.txt" | head -n 20; return 1; }
@@ -3509,6 +3511,1630 @@ t_fwu_no_leak() {
     own="$(sed -n 's/^own lookups of the router: \([0-9][0-9]*\).*/\1/p' "$W/doh-flash-own.txt")"
     [ "${own:-0}" -eq 0 ] ||
         { echo "the router's own lookups reached the ISP: $(grep '^own lookups' "$W/doh-flash-own.txt")"; return 1; }
+}
+
+
+# --- The updater's failure handling, the distfeeds repair and the restart check. The twin is
+# at FWU_TAG, with the served repositories and the packages restored.
+
+upd_write() { # <file> <json>
+    printf '%s\n' "$2" | r "cat > $1"
+}
+
+upd_list() { # <added-json> <removed-json>
+    upd_write /etc/fwupdate/packages.json "{\"added\":$1,\"removed\":$2,\"disabled\":[],\"keys\":[],\"repos\":[],\"saved\":1,\"release\":\"$FWU_TAG\"}"
+}
+
+upd_pending() {
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"pending\",\"target\":\"$FWU_TAG\",\"since\":1,\"attempts\":0}" || return 1
+    r 'rm -f /etc/fwupdate/world.before'
+}
+
+upd_state() {
+    r 'cat /etc/fwupdate/restore.json' 2>/dev/null | python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("state", ""))
+except Exception:
+    print("")'
+}
+
+upd_restore_start() {
+    r 'mkdir -p /tmp/fwupdate; setsid /usr/libexec/fwupdate-packages restore >/tmp/fwupdate/restore.log 2>&1 < /dev/null &'
+}
+
+upd_restore_run() { # <seconds>
+    local deadline state
+    upd_restore_start || return 1
+    deadline=$(( $(date +%s) + ${1:-90} ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        state="$(upd_state)"
+        case "$state" in
+            done|partial|failed|cancelled)
+                upd_restore_gone && return 0 ;;
+        esac
+        sleep 1
+    done
+    echo "the restore did not finish: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+    return 1
+}
+
+upd_restore_wait_state() { # <state> <seconds>
+    local deadline
+    deadline=$(( $(date +%s) + ${2:-60} ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        [ "$(upd_state)" = "$1" ] && return 0
+        sleep 1
+    done
+    echo "the restore did not reach $1: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+    return 1
+}
+
+upd_restore_wait_state_any() { # <seconds> <state>...
+    local deadline s x
+    deadline=$(( $(date +%s) + ${1:-60} ))
+    shift
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        s="$(upd_state)"
+        for x in "$@"; do
+            [ "$s" = "$x" ] && return 0
+        done
+        sleep 1
+    done
+    echo "the restore did not reach $*: $(r 'cat /etc/fwupdate/restore.json' 2>/dev/null)"
+    return 1
+}
+
+upd_restore_gone() {
+    r '! pgrep -f "^((/usr/bin/)?ucode /usr/libexec/fwupdate-packages|(/usr/bin/)?ucode /usr/share/fwupdate/cmd/fwupdate-packages[.]uc) restore" >/dev/null'
+}
+
+upd_restore_wait_done() { # <state> <seconds>: the state and the restore process is gone
+    local n=0
+    upd_restore_wait_state "$1" "${2:-60}" || return 1
+    while [ "$n" -lt 30 ]; do
+        upd_restore_gone && return 0
+        sleep 1
+        n=$((n + 1))
+    done
+    echo "the restore process is still running"
+    return 1
+}
+
+upd_kill_restore() {
+    # The launcher and the ucode child: match the start of the command line, so the shell
+    # running this does not match itself; wait until both are gone.
+    r 'P="^(/usr/bin/)?ucode /usr/(libexec/fwupdate-packages|share/fwupdate/cmd/fwupdate-packages[.]uc) restore"; for p in $(pgrep -f "$P"); do kill $p; done; n=0; while [ $n -lt 20 ] && pgrep -f "$P" >/dev/null; do sleep 1; n=$((n+1)); done; true'
+}
+
+upd_wget_save() {
+    r 'test -e /tmp/wget.real || cp -a /usr/bin/wget /tmp/wget.real'
+}
+
+upd_wget_restore() {
+    r 'if [ -e /tmp/wget.real ]; then mv /tmp/wget.real /usr/bin/wget; fi'
+}
+
+upd_wget_fail() { # <pattern> <message> <exit>
+    upd_wget_save || return 1
+    printf '#!/bin/sh\ncase "$*" in *packages.adb*) ;; *%s*) echo "%s" >&2; exit %s ;; esac\nexec -a wget /bin/uclient-fetch "$@"\n' "$1" "$2" "$3" > "$W/upd-wget"
+    r 'rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' < "$W/upd-wget"
+}
+
+upd_wget_log() {
+    upd_wget_save || return 1
+    printf '#!/bin/sh\necho "$*" >> /tmp/upd-wget.log\nexec -a wget /bin/uclient-fetch "$@"\n' > "$W/upd-wget"
+    r 'rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' < "$W/upd-wget"
+}
+
+upd_wget_fail_once() { # <pattern> <message> <exit>
+    upd_wget_save || return 1
+    printf '#!/bin/sh\ncase "$*" in *packages.adb*) ;; *%s*) if [ ! -e /tmp/upd-once ]; then touch /tmp/upd-once; echo "%s" >&2; exit %s; fi ;; esac\nexec -a wget /bin/uclient-fetch "$@"\n' "$1" "$2" "$3" > "$W/upd-wget"
+    r 'rm -f /tmp/upd-once; rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' < "$W/upd-wget"
+}
+
+upd_wget_fail_all() { # <message> <exit>: every package download fails, the index still works
+    upd_wget_save || return 1
+    printf '#!/bin/sh\ncase "$*" in *packages.adb*) ;; *apk*) echo "%s" >&2; exit %s ;; esac\nexec -a wget /bin/uclient-fetch "$@"\n' "$1" "$2" > "$W/upd-wget"
+    r 'rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' < "$W/upd-wget"
+}
+
+upd_pkg_installed() { # <package>: the package itself, not a package that provides it
+    r "apk list --installed 2>/dev/null | grep -q '^$1-[0-9]'"
+}
+
+upd_service_ok() { # <package> <program>
+    local svc
+    upd_pkg_installed "$1" || { echo "$1 is not installed"; return 1; }
+    r "test -x $2" || { echo "$2 is missing"; return 1; }
+    for svc in $(r "sed -n 's#^/etc/init\\.d/##p' /lib/apk/packages/$1.list 2>/dev/null"); do
+        r "ls /etc/rc.d/S*$svc >/dev/null 2>&1" ||
+            { echo "the service $svc of $1 is not switched on"; return 1; }
+    done
+}
+
+upd_repo_setup() {
+    local apk="$REPO/staging_dir/host/bin/apk" d="$FWU_SRV/upd-repo" pk="$W/fwu-upd-pk"
+    local dv wv ov
+    mkdir -p "$d" "$pk" || return 1
+    if [ ! -f "$W/fwu-upd-key.pem" ]; then
+        openssl ecparam -name prime256v1 -genkey -noout -out "$W/fwu-upd-key.pem" || return 1
+        openssl ec -in "$W/fwu-upd-key.pem" -pubout -out "$W/fwu-upd-key.pub" || return 1
+    fi
+    dv="$(ls "$REPO"/bin/packages/aarch64_generic/base/dnsmasq-*.apk | sed 's/.*dnsmasq-\(.*\)\.apk/\1/')"
+    wv="$(ls "$REPO"/bin/packages/aarch64_generic/base/wpad-mbedtls-*.apk | sed 's/.*wpad-mbedtls-\(.*\)\.apk/\1/')"
+    ov="$(ls "$REPO"/bin/packages/aarch64_generic/base/odhcpd-ipv6only-*.apk | sed 's/.*odhcpd-ipv6only-\(.*\)\.apk/\1/')"
+    upd_stub() { # name version origin files provides...
+        local n="$1" v="$2" o="$3" files="$4" f
+        shift 4
+        rm -rf "$pk/$n"; mkdir -p "$pk/$n" || return 1
+        for f in $files; do
+            mkdir -p "$pk/$n/$(dirname "$f")"
+            printf '#!/bin/sh\ncase "$1" in -v*|--version) echo "%s stub"; echo "Compile time options: IPv6 DHCPv6"; exit 0;; esac\nexec sleep 9999\n' "$n" > "$pk/$n/$f"
+            # an init script that sleeps blocks apk when the image's package is removed
+            case "$f" in etc/init.d/*) printf '#!/bin/sh\nexit 0\n' > "$pk/$n/$f" ;; esac
+            chmod 755 "$pk/$n/$f"
+        done
+        mkdir -p "$pk/$n/lib/apk/packages"
+        for f in $files; do echo "/$f"; done > "$pk/$n/lib/apk/packages/$n.list"
+        if [ "$#" -gt 0 ]; then
+            "$apk" mkpkg --info name:"$n" --info version:"$v" --info arch:aarch64_generic \
+                --info origin:"$o" --info license:x --info description:x \
+                --info "provides:$*" --files "$pk/$n" \
+                --output "$d/$n-$v.apk"
+        else
+            "$apk" mkpkg --info name:"$n" --info version:"$v" --info arch:aarch64_generic \
+                --info origin:"$o" --info license:x --info description:x \
+                --files "$pk/$n" --output "$d/$n-$v.apk"
+        fi
+    }
+    upd_stub_big() { # name: 15 MB, unsigned as every OpenWrt package
+        local n="$1"
+        rm -rf "$pk/$n"; mkdir -p "$pk/$n/usr/share/$n" "$pk/$n/lib/apk/packages" || return 1
+        head -c 15000000 /dev/urandom > "$pk/$n/usr/share/$n/data" || return 1
+        echo "/usr/share/$n/data" > "$pk/$n/lib/apk/packages/$n.list"
+        "$apk" mkpkg --info name:"$n" --info version:1.0-r1 --info arch:aarch64_generic \
+            --info origin:feeds/packages/$n --info license:x --info description:x \
+            --files "$pk/$n" --output "$d/$n-1.0-r1.apk"
+    }
+    upd_stub_big_kmod() { # a kernel module of 600 KB: the origin of 131 image kmods
+        local n=kmod-big
+        rm -rf "$pk/$n"; mkdir -p "$pk/$n/lib/modules" "$pk/$n/lib/apk/packages" || return 1
+        head -c 600000 /dev/urandom > "$pk/$n/lib/modules/big.ko" || return 1
+        echo "/lib/modules/big.ko" > "$pk/$n/lib/apk/packages/$n.list"
+        "$apk" mkpkg --info name:"$n" --info version:6.12.122-r1 --info arch:aarch64_generic \
+            --info origin:feeds/base/kernel/linux --info license:x --info description:x \
+            --files "$pk/$n" --output "$d/$n-6.12.122-r1.apk"
+    }
+    upd_stub_split() { # name version provides program: a package of one half of wpad
+        local n="$1" v="$2" p="$3" b="$4"
+        rm -rf "$pk/$n"; mkdir -p "$pk/$n/usr/sbin" "$pk/$n/lib/apk/packages" || return 1
+        printf '#!/bin/sh\nexec sleep 9999\n' > "$pk/$n/usr/sbin/$b"
+        chmod 755 "$pk/$n/usr/sbin/$b"
+        echo "/usr/sbin/$b" > "$pk/$n/lib/apk/packages/$n.list"
+        "$apk" mkpkg --info name:"$n" --info version:"$v" --info arch:aarch64_generic \
+            --info origin:feeds/base/network/services/hostapd --info license:x --info description:x \
+            --info "depends:hostapd-common=$wv !wpad-mbedtls" --info "provides:$p" \
+            --files "$pk/$n" --output "$d/$n-$v.apk"
+    }
+    upd_real_scripts() { # <apk> <dir> <sed expression>: the package scripts of a real package
+        local src="$1" dir="$2" ren="$3" s
+        mkdir -p "$dir" || return 1
+        for s in post-install pre-deinstall post-upgrade; do
+            "$apk" adbdump "$src" | awk -v s="$s" '
+                /^scripts:/ { on = 1; next }
+                on && /^[^ ]/ { on = 0 }
+                on && /^  [a-z-]+: \|/ { cur = $1; sub(":", "", cur); next }
+                on && cur == s { sub(/^    /, ""); print }' | sed "$ren" > "$dir/$s" || return 1
+            chmod 755 "$dir/$s"
+        done
+    }
+    upd_real_depends() { # <apk>: its depends line
+        "$apk" adbdump "$1" | awk '
+            /^  depends:/ { on = 1; next }
+            on && /^    - / { print $2; next }
+            on { exit }' | tr '\n' ' '
+    }
+    upd_real_odhcpd() { # <version> <out.apk> [upgrade|install]: real files and scripts
+        local v="$1" out="$2" fail="${3:-}" src dir deps
+        src="$REPO/bin/packages/aarch64_generic/base/odhcpd-ipv6only-$ov.apk"
+        dir="$pk/real-odhcpd"; rm -rf "$dir"; mkdir -p "$dir/f" "$dir/s" || return 1
+        "$apk" extract --allow-untrusted --destination "$dir/f" "$src" >/dev/null || return 1
+        mv "$dir/f/lib/apk/packages/odhcpd-ipv6only.list" "$dir/f/lib/apk/packages/odhcpd.list" || return 1
+        upd_real_scripts "$src" "$dir/s" 's/odhcpd-ipv6only/odhcpd/g' || return 1
+        case "$fail" in
+            up) printf '\nexit 1\n' >> "$dir/s/post-upgrade" ;;
+            in) printf '\nexit 1\n' >> "$dir/s/post-install" ;;
+        esac
+        deps="$(upd_real_depends "$src")" || return 1
+        "$apk" mkpkg --info name:odhcpd --info version:"$v" --info arch:aarch64_generic \
+            --info origin:feeds/base/network/services/odhcpd --info license:x --info description:x \
+            --info "depends:$deps" --info provides:odhcpd-any \
+            --script post-install:"$dir/s/post-install" \
+            --script pre-deinstall:"$dir/s/pre-deinstall" \
+            --script post-upgrade:"$dir/s/post-upgrade" \
+            --files "$dir/f" --output "$out"
+    }
+    upd_real_dnsmasq_full() { # <version> <out.apk>: real files and scripts
+        local dir src deps f
+        src="$REPO/bin/packages/aarch64_generic/base/dnsmasq-$dv.apk"
+        dir="$pk/real-dnsmasq"; rm -rf "$dir"; mkdir -p "$dir/f" "$dir/s" || return 1
+        "$apk" extract --allow-untrusted --destination "$dir/f" "$src" >/dev/null || return 1
+        for f in "$dir/f/lib/apk/packages/dnsmasq."*; do
+            [ -e "$f" ] || continue
+            mv "$f" "$dir/f/lib/apk/packages/dnsmasq-full.${f##*/dnsmasq.}" || return 1
+        done
+        upd_real_scripts "$src" "$dir/s" 's/pkgname="dnsmasq"/pkgname="dnsmasq-full"/' || return 1
+        deps="$(upd_real_depends "$src")" || return 1
+        "$apk" mkpkg --info name:dnsmasq-full --info version:"$dv" --info arch:aarch64_generic \
+            --info origin:feeds/base/network/services/dnsmasq --info license:x --info description:x \
+            --info "depends:$deps" --info "provides:dnsmasq=$dv dnsmasq-any" \
+            --script post-install:"$dir/s/post-install" \
+            --script pre-deinstall:"$dir/s/pre-deinstall" \
+            --script post-upgrade:"$dir/s/post-upgrade" \
+            --files "$dir/f" --output "$d/dnsmasq-full-$dv.apk"
+    }
+    upd_real_dnsmasq_full "$dv" || return 1
+    upd_stub wpad-openssl "$wv" feeds/base/network/services/hostapd usr/sbin/wpad "hostapd=$wv wpa-supplicant=$wv wpad-openssl-any" || return 1
+    upd_stub_split hostapd-openssl "$wv" "hostapd=$wv" hostapd || return 1
+    upd_stub_split wpa-supplicant-openssl "$wv" "wpa-supplicant=$wv" wpa_supplicant || return 1
+    upd_real_odhcpd "$ov" "$d/odhcpd-$ov.apk" || return 1
+    upd_stub_big biga || return 1
+    upd_stub_big bigb || return 1
+    upd_stub_big_kmod || return 1
+    # a kept odhcpd whose post-upgrade / post-install script fails: apk exits non-zero although
+    # the packages are changed
+    local k dsf
+    for k in up in; do
+        dsf="$d-sf-$k"; rm -rf "$dsf"; mkdir -p "$dsf" || return 1
+        upd_real_odhcpd 2027.02.02~bbbbbbbb-r1 "$dsf/odhcpd-2027.02.02~bbbbbbbb-r1.apk" "$k" || return 1
+        "$apk" mkndx --allow-untrusted --sign-key "$W/fwu-upd-key.pem" --output "$dsf/packages.adb" "$dsf"/*.apk || return 1
+    done
+    "$apk" mkndx --allow-untrusted --sign-key "$W/fwu-upd-key.pem" --output "$d/packages.adb" "$d"/*.apk || return 1
+    # a tagged repository with a newer odhcpd: the kept package must keep its tag and version
+    local d0="$d"
+    d="$d-two"; rm -rf "$d"; mkdir -p "$d" || return 1
+    upd_real_odhcpd 2027.01.01~aaaaaaaa-r1 "$d/odhcpd-2027.01.01~aaaaaaaa-r1.apk" || return 1
+    "$apk" mkndx --allow-untrusted --sign-key "$W/fwu-upd-key.pem" --output "$d/packages.adb" "$d"/*.apk || return 1
+    d="$d0"
+    # the same repository without wpad-openssl: a feed that answers but does not have the package
+    rm -rf "${d}-nowpad"; mkdir -p "${d}-nowpad" || return 1
+    cp "$d/dnsmasq-full-"*.apk "$d/odhcpd-"*.apk "${d}-nowpad/" || return 1
+    "$apk" mkndx --allow-untrusted --sign-key "$W/fwu-upd-key.pem" --output "${d}-nowpad/packages.adb" "${d}-nowpad"/*.apk || return 1
+    # a package whose post-install script deletes its program and fails
+    local db="$d-broken"
+    rm -rf "$db" "$pk/broken"; mkdir -p "$db" "$pk/broken/usr/sbin" "$pk/broken/lib/apk/packages" || return 1
+    printf '#!/bin/sh\necho stub broken\n' > "$pk/broken/usr/sbin/broken"
+    printf '/usr/sbin/broken\n' > "$pk/broken/lib/apk/packages/broken.list"
+    chmod 755 "$pk/broken/usr/sbin/broken"
+    printf '#!/bin/sh\nrm -f /usr/sbin/broken\nexit 1\n' > "$W/fwu-broken.sh"
+    "$apk" mkpkg --info name:broken --info version:1.0-r1 --info arch:aarch64_generic \
+        --info origin:feeds/packages/utils/broken --info license:x --info description:x \
+        --script post-install:"$W/fwu-broken.sh" --files "$pk/broken" \
+        --output "$db/broken-1.0-r1.apk" || return 1
+    "$apk" mkndx --allow-untrusted --sign-key "$W/fwu-upd-key.pem" --output "$db/packages.adb" "$db"/broken-1.0-r1.apk || return 1
+    r 'cat > /etc/apk/keys/fwu-upd.pub' < "$W/fwu-upd-key.pub" || return 1
+    r "grep -q 'upd-repo' /etc/apk/repositories.d/customfeeds.list || echo '$FWU_URL/upd-repo/packages.adb' >> /etc/apk/repositories.d/customfeeds.list" || return 1
+    r 'apk update' | grep -q 'OK: [1-9][0-9]* distinct packages available'
+}
+
+upd_world_save() {
+    r 'cp /etc/apk/world /tmp/upd-world.save'
+}
+
+upd_reset() {
+    local rc=0
+    upd_kill_restore
+    upd_wget_restore || rc=1
+    r 'rm -f /etc/fwupdate/restore.json /etc/fwupdate/world.before' || rc=1
+    r 'cp /tmp/upd-world.save /etc/apk/world; apk add >/tmp/upd-reset.log 2>&1' || { r 'tail -5 /tmp/upd-reset.log'; rc=1; }
+    r 'rm -rf /var/cache/apk/*'
+    r 'for s in dnsmasq odhcpd wpad; do if [ -x /etc/init.d/$s ]; then /etc/init.d/$s enable; /etc/init.d/$s restart; fi; done'
+    return "$rc"
+}
+
+upd_finish() { # <rc>: restore the saved world and the real wget, then return <rc>
+    local rc="$1"
+    upd_reset || rc=1
+    return "$rc"
+}
+
+t_upd_missing_package() {
+    local rc=0
+    upd_list '[{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["kmod-amazon-ena"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(f['name'] == 'no-such-package' and f['action'] == 'install' for f in s['result']['failed']) and any(f['name'] == 'kmod-amazon-ena' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+    upd_pkg_installed kmod-amazon-ena || { echo "kmod-amazon-ena was removed"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_unrelated_failure() {
+    local rc=0
+    upd_list '[{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["kmod-amazon-ena"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(f['name'] == 'no-such-package' for f in s['result']['failed']) and any(f['name'] == 'kmod-amazon-ena' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+    upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+    upd_pkg_installed kmod-amazon-ena || { echo "kmod-amazon-ena was removed after a failure"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_service_removal() {
+    local rc=0
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and 'odhcpd-ipv6only' in s['result']['removed']" || rc=1
+    ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only was not removed without a failed addition"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_replacement_missing() {
+    local rc=0
+    upd_list '[{"name":"wpad-basic-openssl","entry":"wpad-basic-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["wpad-mbedtls"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] in ('partial', 'failed') and any(f['name'] == 'wpad-basic-openssl' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == 'wpad-mbedtls' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+    upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+    ! upd_pkg_installed wpad-basic-openssl || { echo "wpad-basic-openssl was installed"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_replacement_missing_dnsmasq() {
+    local rc=0
+    upd_list '[{"name":"dnsmasq-dhcpv6","entry":"dnsmasq-dhcpv6","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] in ('partial', 'failed') and any(f['name'] == 'dnsmasq-dhcpv6' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == 'dnsmasq' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+    upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1
+    ! upd_pkg_installed dnsmasq-dhcpv6 || { echo "dnsmasq-dhcpv6 was installed"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_replacement_missing_unknown() {
+    local rc=0 pair pkg add
+    for pair in 'wpad-mbedtls:my-wifi' 'dnsmasq:my-dns' 'odhcpd-ipv6only:my-dhcp'; do
+        pkg="${pair%%:*}"; add="${pair#*:}"
+        upd_list "[{\"name\":\"$add\",\"entry\":\"$add\",\"conflict\":false,\"tag\":\"\",\"version\":\"1\",\"source\":\"repo\"},{\"name\":\"tree\",\"entry\":\"tree\",\"conflict\":false,\"tag\":\"\",\"version\":\"1\",\"source\":\"repo\"}]" "[\"$pkg\"]" || { rc=1; break; }
+        upd_pending || { rc=1; break; }
+        upd_restore_run 90 || { rc=1; break; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] in ('partial', 'failed') and any(f['name'] == '$add' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == '$pkg' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+        case "$pkg" in
+            wpad-mbedtls) upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1 ;;
+            dnsmasq) upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1 ;;
+            odhcpd-ipv6only) upd_service_ok odhcpd-ipv6only /usr/sbin/odhcpd || rc=1 ;;
+        esac
+        upd_reset || rc=1
+        [ "$rc" -eq 0 ] || break
+    done
+    return "$rc"
+}
+
+t_upd_repl_download_network() {
+    local rc=0
+    upd_wget_fail_all 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"dnsmasq-full","entry":"dnsmasq-full","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1
+        ! upd_pkg_installed dnsmasq-full || { echo "dnsmasq-full was installed despite the broken download"; rc=1; }
+        r 'grep -qx dnsmasq /etc/apk/world' || { echo "the world lost dnsmasq after the broken download"; rc=1; }
+        r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after the broken download"; rc=1; }
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_service_ok dnsmasq-full /usr/sbin/dnsmasq || rc=1
+        ! upd_pkg_installed dnsmasq || { echo "dnsmasq is still installed after the replacement"; rc=1; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'dnsmasq-full' for i in s['result']['installed']) and 'dnsmasq' in s['result']['removed']" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_repl_download_space() {
+    local rc=0
+    upd_wget_fail_all 'No space left on device' 1 || return 1
+    upd_list '[{"name":"wpad-openssl","entry":"wpad-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["wpad-mbedtls"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state failed 60 || rc=1
+        upd_kill_restore
+        upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed wpad-openssl || { echo "wpad-openssl was installed despite the failed download"; rc=1; }
+        r 'grep -qx wpad-mbedtls /etc/apk/world' || { echo "the world lost wpad-mbedtls after the failed download"; rc=1; }
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_service_ok wpad-openssl /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls is still installed after the replacement"; rc=1; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'wpad-openssl' for i in s['result']['installed']) and 'wpad-mbedtls' in s['result']['removed']" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_no_double_download() {
+    local rc=0 before peak n
+    upd_wget_log || return 1
+    upd_list '[{"name":"biga","entry":"biga","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"bigb","entry":"bigb","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r 'rm -f /tmp/upd-wget.log /tmp/upd-tmp-max /tmp/upd-sampler.pid; rm -rf /tmp/fwupdate/files; cat > /tmp/upd-sampler.sh <<"EOS"
+#!/bin/sh
+echo $$ > /tmp/upd-sampler.pid
+n=0
+while [ $n -lt 300 ]; do
+    v=$(du -sk /tmp | cut -f1)
+    if [ ! -e /tmp/upd-tmp-max ] || [ "$v" -gt "$(cat /tmp/upd-tmp-max)" ]; then
+        echo "$v" > /tmp/upd-tmp-max
+    fi
+    sleep 1
+    n=$((n+1))
+done
+EOS
+chmod +x /tmp/upd-sampler.sh
+setsid /tmp/upd-sampler.sh >/dev/null 2>&1 < /dev/null &' || rc=1
+        before="$(r 'du -sk /tmp | cut -f1')" || rc=1
+        upd_restore_run 240 || rc=1
+        r 'if [ -e /tmp/upd-sampler.pid ]; then kill $(cat /tmp/upd-sampler.pid) 2>/dev/null; fi; true'
+        if [ "$rc" -eq 0 ]; then
+            n="$(r 'grep -c "biga-" /tmp/upd-wget.log 2>/dev/null || true')"
+            [ "$n" = 1 ] || { echo "biga was downloaded $n times, expected once"; rc=1; }
+            n="$(r 'grep -c "bigb-" /tmp/upd-wget.log 2>/dev/null || true')"
+            [ "$n" = 1 ] || { echo "bigb was downloaded $n times, expected once"; rc=1; }
+            peak="$(r 'cat /tmp/upd-tmp-max 2>/dev/null || echo 0')"
+            [ "$peak" -lt $(( before + 45000 )) ] || { echo "/tmp grew from $before to $peak KB"; rc=1; }
+            ! r 'test -e /tmp/fwupdate/files' || { echo "the extract directory is left in /tmp"; rc=1; }
+            upd_pkg_installed biga || rc=1
+            upd_pkg_installed bigb || rc=1
+            fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" || rc=1
+        fi
+    fi
+    upd_wget_restore
+    upd_finish "$rc"
+}
+
+t_upd_cache_full() {
+    local rc=0
+    # a package of the image's origin (feeds/base/kernel/linux) in a cache smaller than the
+    # package: no file-list download before the transaction any more
+    upd_list '[{"name":"kmod-big","entry":"kmod-big","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    r 'mkdir -p /var/cache/apk; mount -t tmpfs -o size=300k tmpfs /var/cache/apk' || return 1
+    r 'apk update >/tmp/upd-cache-update.log 2>&1' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 240 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'kmod-big' for i in s['result']['installed']) and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        upd_pkg_installed kmod-big || rc=1
+        upd_pkg_installed tree || rc=1
+    fi
+    r 'umount /var/cache/apk' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_repl_feed_down() {
+    local rc=0
+    r "echo 'http://198.18.0.1:8080/upd-repo-down/packages.adb' >> /etc/apk/repositories.d/customfeeds.list" || return 1
+    upd_list '[{"name":"wpad-openssl","entry":"wpad-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["wpad-mbedtls"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed wpad-openssl || { echo "wpad-openssl was installed although a feed did not answer"; rc=1; }
+    fi
+    r "sed -i '\,upd-repo-down/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || rc=1
+    # the feed answers, but its index no longer has the replacement (a feed that did not
+    # answer during the last update leaves every package of it missing in the same way)
+    if [ "$rc" -eq 0 ]; then
+        r "sed -i 's#/upd-repo/packages.adb#/upd-repo-nowpad/packages.adb#' /etc/apk/repositories.d/customfeeds.list" || rc=1
+        upd_pending || rc=1
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] in ('partial', 'failed') and any(f['name'] == 'wpad-openssl' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == 'wpad-mbedtls' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+        upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed wpad-openssl || { echo "wpad-openssl was installed from a feed without it"; rc=1; }
+    fi
+    r "sed -i 's#/upd-repo-nowpad/packages.adb#/upd-repo/packages.adb#' /etc/apk/repositories.d/customfeeds.list" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        upd_service_ok wpad-openssl /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls is still installed after the replacement"; rc=1; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'wpad-openssl' for i in s['result']['installed']) and 'wpad-mbedtls' in s['result']['removed']" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_power_loss_replacement() {
+    local rc=0
+    upd_wget_fail 'dnsmasq-full' 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"dnsmasq-full","entry":"dnsmasq-full","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        # a power loss after the image's package was removed and before the replacement came
+        r 'cp /tmp/upd-world.save /etc/fwupdate/world.before' || rc=1
+        r 'apk del dnsmasq >/dev/null 2>&1' || rc=1
+        r 'sed "/^dnsmasq$/d" /tmp/upd-world.save > /tmp/upd-world.target; echo dnsmasq-full >> /tmp/upd-world.target; cp /tmp/upd-world.target /etc/apk/world' || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1
+        ! upd_pkg_installed dnsmasq-full || { echo "dnsmasq-full was installed despite the broken download"; rc=1; }
+        r 'grep -qx dnsmasq /etc/apk/world' || { echo "dnsmasq is not back in the world after the power loss"; rc=1; }
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        upd_service_ok dnsmasq-full /usr/sbin/dnsmasq || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'dnsmasq-full' for i in s['result']['installed']) and 'dnsmasq' in s['result']['removed']" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_result_after_retry() {
+    local rc=0
+    upd_list '[{"name":"dnsmasq-full","entry":"dnsmasq-full","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        # the replacement is installed; a second attempt must still report the whole result
+        r 'rm -f /etc/fwupdate/restore.json /etc/fwupdate/world.before' || rc=1
+        upd_pending || rc=1
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'dnsmasq-full' for i in s['result']['installed']) and 'dnsmasq' in s['result']['removed']" || rc=1
+        upd_service_ok dnsmasq-full /usr/sbin/dnsmasq || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_retry_no_restart() {
+    local rc=0
+    r 'apk del tree >/dev/null 2>&1' || rc=1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and s['reboot'] is True and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done partial 120 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and s['reboot'] is False" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_stopped_after_transaction() {
+    local rc=0 boot
+    r 'apk del tree >/dev/null 2>&1' || rc=1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        boot="$(r 'cat /proc/sys/kernel/random/boot_id')" || rc=1
+        upd_write /etc/fwupdate/restore.json "{\"state\":\"pending\",\"target\":\"$FWU_TAG\",\"since\":1,\"attempts\":0,\"tx_boot_id\":\"$boot\"}" || rc=1
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and s['reboot'] is True" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_broken_r19_list() {
+    local rc=0
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'odhcpd' for i in s['result']['installed']) and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced'])" || rc=1
+    upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+    ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+    r 'grep -qx odhcpd /etc/apk/world' || { echo "odhcpd is not in the world"; rc=1; }
+    ! r 'grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "odhcpd-ipv6only is still in the world"; rc=1; }
+    r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after the list from the broken router"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_broken_tagged_list() {
+    local rc=0
+    # the same with the replacement in a tagged repository of the user
+    r "sed -i 's#^http.*/upd-repo/packages.adb#@upd &#' /etc/apk/repositories.d/customfeeds.list" || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd@upd","conflict":false,"tag":"@upd","version":"1","source":"tag"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and {'odhcpd', 'tree'} <= {i['name'] for i in s['result']['installed']} and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced'])" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        r 'grep -qx odhcpd@upd /etc/apk/world' || { echo "the world lost the tag of odhcpd"; rc=1; }
+    fi
+    upd_finish "$rc" || rc=1
+    r "sed -i 's#^@upd \(http.*/upd-repo/packages.adb\)#\1#' /etc/apk/repositories.d/customfeeds.list; apk update >/dev/null 2>&1; true"
+    return "$rc"
+}
+
+t_upd_broken_ru_list() {
+    local rc=0
+    # R19 left two -ru names in the world, not installed and not in any repository, and the
+    # saved list still removes them: they must not stop the good packages
+    r 'printf "fake-img-ru-1\nfake-img-ru-2\n" >> /etc/apk/world' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["fake-img-ru-1","fake-img-ru-2"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'odhcpd' for i in s['result']['installed']) and any(i['name'] == 'tree' for i in s['result']['installed']) and any(f['name'] == 'no-such-package' for f in s['result']['failed']) and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced'])" || rc=1
+    upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+    upd_pkg_installed tree || { echo "tree was not installed with the broken -ru names in the world"; rc=1; }
+    ! r 'grep -qx fake-img-ru-1 /etc/apk/world' || { echo "fake-img-ru-1 is still in the world"; rc=1; }
+    ! r 'grep -qx fake-img-ru-2 /etc/apk/world' || { echo "fake-img-ru-2 is still in the world"; rc=1; }
+    r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after the list with the -ru names missing"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_empty_world_before() {
+    local rc=0
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    r ': > /etc/fwupdate/world.before' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+        r 'test -x /usr/sbin/dnsmasq' || { echo "/usr/sbin/dnsmasq is missing"; rc=1; }
+        { upd_pkg_installed dnsmasq || upd_pkg_installed dnsmasq-full; } || { echo "no dnsmasq package"; rc=1; }
+        upd_service_ok odhcpd-ipv6only /usr/sbin/odhcpd || rc=1
+        upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+        r '{ grep -qx dnsmasq /etc/apk/world || grep -qx dnsmasq-full /etc/apk/world; } && grep -qx odhcpd-ipv6only /etc/apk/world && grep -qx wpad-mbedtls /etc/apk/world' || { echo "the world lost image packages after an empty world.before: $(r 'grep -E "^(dnsmasq|wpad|odhcpd|tree)" /etc/apk/world' | tr '\n' ' ')"; rc=1; }
+        r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after an empty world.before"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_conflict_entries() {
+    local rc=0 pair pkg rest add conflict cname
+    # a !name entry must not be a reason to remove the image's package nor count as its provider
+    for pair in 'wpad-mbedtls:wpad-basic-openssl:!wpad-mbedtls' 'wpad-mbedtls:my-wifi:!wpad-openssl'; do
+        pkg="${pair%%:*}"; rest="${pair#*:}"; add="${rest%%:*}"; conflict="${rest#*:}"
+        cname="${conflict#!}"
+        upd_list "[{\"name\":\"$add\",\"entry\":\"$add\",\"conflict\":false,\"tag\":\"\",\"version\":\"1\",\"source\":\"repo\"},{\"name\":\"$cname\",\"entry\":\"$conflict\",\"conflict\":true,\"tag\":\"\",\"version\":null,\"source\":\"repo\"}]" "[\"$pkg\"]" || { rc=1; break; }
+        upd_pending || { rc=1; break; }
+        upd_restore_run 90 || { rc=1; break; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] in ('partial', 'failed') and any(f['name'] == '$add' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == '$pkg' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed'])" || rc=1
+        upd_service_ok "$pkg" /usr/sbin/wpad || rc=1
+        if [ "$conflict" = '!wpad-mbedtls' ]; then
+            fwu_json /etc/fwupdate/restore.json "any(f['name'] == 'wpad-mbedtls' and f['action'] == 'conflict' for f in s['result']['failed'])" || rc=1
+        fi
+        upd_reset || rc=1
+        [ "$rc" -eq 0 ] || break
+    done
+    return "$rc"
+}
+
+t_upd_query_warning() {
+    local rc=0
+    upd_wget_fail 'dnsmasq-full' 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    r "echo /nonexistent/packages.adb >> /etc/apk/repositories.d/customfeeds.list" || rc=1
+    upd_list '[{"name":"dnsmasq-full","entry":"dnsmasq-full","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        # a power loss after dnsmasq was removed, with a repository that makes apk query warn
+        r 'cp /tmp/upd-world.save /etc/fwupdate/world.before' || rc=1
+        r 'apk del dnsmasq >/dev/null 2>&1' || rc=1
+        r 'sed "/^dnsmasq$/d" /tmp/upd-world.save > /tmp/upd-world.target; echo dnsmasq-full >> /tmp/upd-world.target; echo tree >> /tmp/upd-world.target; cp /tmp/upd-world.target /etc/apk/world' || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1
+        r 'grep -qx dnsmasq /etc/apk/world' || { echo "the world lost dnsmasq with a warning from apk query"; rc=1; }
+    fi
+    upd_wget_restore
+    r "sed -i '\,/nonexistent/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_tagged_installed() {
+    local rc=0
+    r "sed -i 's#^http.*/upd-repo/packages.adb#@upd $FWU_URL/upd-repo-two/packages.adb#' /etc/apk/repositories.d/customfeeds.list" || return 1
+    r 'apk update >/dev/null 2>&1' || rc=1
+    r 'apk add odhcpd@upd >/dev/null 2>&1' || rc=1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd@upd","conflict":false,"tag":"@upd","version":"1","source":"tag"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced'])" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        r 'grep -qx odhcpd@upd /etc/apk/world' || { echo "the world lost the tag of the already-installed odhcpd"; rc=1; }
+        r "apk list --installed odhcpd 2>/dev/null | grep -q '^odhcpd-2027'" || { echo "odhcpd was downgraded"; rc=1; }
+    fi
+    upd_finish "$rc" || rc=1
+    r "sed -i 's#^@upd \(http.*\)/upd-repo-two/packages.adb#\1/upd-repo/packages.adb#' /etc/apk/repositories.d/customfeeds.list; apk update >/dev/null 2>&1; true"
+    return "$rc"
+}
+
+t_upd_tx_boot_id_failed() {
+    local rc=0
+    upd_wget_fail 'dnsmasq-full' 'No space left on device' 1 || return 1
+    upd_list '[{"name":"dnsmasq-full","entry":"dnsmasq-full","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'failed' and not ('tx_boot_id' in s)" || rc=1
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_state_any 120 failed partial || rc=1
+        local n=0
+        while [ "$n" -lt 30 ] && ! upd_restore_gone; do sleep 1; n=$((n + 1)); done
+        upd_restore_gone || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] in ('failed', 'partial') and s['reboot'] is False and not ('tx_boot_id' in s)" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_removed_in_world() {
+    local rc=0 p
+    p="$(r 'grep -m1 "^luci-i18n-.*-ru$" /rom/etc/apk/world')" || return 1
+    [ -n "$p" ] || { echo "no luci-i18n-*-ru package in the image"; return 1; }
+    r "apk del $p >/dev/null 2>&1; echo $p >> /etc/apk/world" || rc=1
+    upd_list '[]' "[\"$p\"]" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages list' > "$W/upd-list1.json" || rc=1
+        python3 - "$W/upd-list1.json" "$p" <<'PY' || rc=1
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert sys.argv[2] in d.get("removed", []), d
+PY
+    fi
+    upd_list '[]' '[]' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages list' > "$W/upd-list2.json" || rc=1
+        python3 - "$W/upd-list2.json" "$p" <<'PY' || rc=1
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert sys.argv[2] not in d.get("removed", []), d
+PY
+    fi
+    r "sed -i '/^$p$/d' /etc/apk/world" || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_drop_installed() {
+    local rc=0
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"partial\",\"target\":\"$FWU_TAG\",\"attempts\":1,\"finished\":1,\"reboot\":false,\"result\":{\"installed\":[{\"name\":\"tree\",\"version\":\"2.0-r1\"}],\"deps\":0,\"removed\":[],\"replaced\":[],\"disabled\":[],\"failed\":[{\"name\":\"odhcpd\",\"action\":\"install\",\"reason\":\"not_found\",\"message\":\"no such package\"},{\"name\":\"odhcpd-ipv6only\",\"action\":\"remove\",\"reason\":\"replacement\",\"message\":\"\"}],\"manual\":[],\"changed\":[]}}" || return 1
+    r 'apk del odhcpd-ipv6only >/dev/null 2>&1; apk add odhcpd >/dev/null 2>&1' || return 1
+    r 'ubus call luci.fwupdate status' > "$W/upd-status.json" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        python3 - "$W/upd-status.json" <<'PY' || rc=1
+import json, sys
+s = json.load(open(sys.argv[1]))
+p = s.get("packages") or {}
+assert p.get("state") == "done", p.get("state")
+assert (p.get("result") or {}).get("failed") == [], (p.get("result") or {}).get("failed")
+PY
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_revert_files() {
+    local rc=0
+    # An apk without the cache options downloads while it installs: odhcpd is over the files of
+    # odhcpd-ipv6only when the download of tree breaks, and goes again. The image's files come
+    # back from /rom, but not the first boot's scripts, which delete themselves.
+    r 'apk del tree >/dev/null 2>&1; ! grep -q "^P:tree$" /lib/apk/db/installed' || return 1
+    r 'rm -f /etc/uci-defaults/*' || return 1
+    r 'cp -a /usr/bin/apk /tmp/apk.real' || return 1
+    r 'sh -s' <<'EOS' || rc=1
+rm -f /usr/bin/apk
+cat > /usr/bin/apk <<'W'
+#!/bin/sh
+case "$*" in *--cache-packages*) echo "ERROR: command line: unrecognized option 'cache-packages'" >&2; exit 1 ;; esac
+exec /tmp/apk.real "$@"
+W
+chmod +x /usr/bin/apk
+EOS
+    upd_wget_fail 'tree-' 'wget: Failed to send request: Operation not permitted' 4 || rc=1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 90 || rc=1
+        upd_kill_restore
+        upd_service_ok odhcpd-ipv6only /usr/sbin/odhcpd || rc=1
+        r 'test -x /etc/init.d/odhcpd && ls /etc/rc.d/S*odhcpd >/dev/null' || { echo "the odhcpd service is gone"; rc=1; }
+        [ -z "$(r 'ls /etc/uci-defaults 2>/dev/null')" ] || { echo "scripts of the first boot came back: $(r 'ls /etc/uci-defaults | wc -l')"; rc=1; }
+    fi
+    upd_wget_restore
+    r 'rm -f /usr/bin/apk; mv /tmp/apk.real /usr/bin/apk' || rc=1
+    upd_finish "$rc"
+}
+t_upd_user_change_kept() {
+    local rc=0
+    # the user adds a package while the download breaks: the next attempt must not take it away
+    r 'apk del luci-app-wol >/dev/null 2>&1; apk del tree >/dev/null 2>&1; ! grep -q "^P:tree$" /lib/apk/db/installed' || return 1
+    upd_wget_save || return 1
+    r 'rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' <<'EOS' || rc=1
+#!/bin/sh
+case "$*" in *packages.adb*) ;; *tree-*) echo luci-app-wol >> /etc/apk/world; echo 'wget: Failed to send request: Operation not permitted' >&2; exit 4 ;; esac
+exec -a wget /bin/uclient-fetch "$@"
+EOS
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        r 'grep -qx luci-app-wol /etc/apk/world' || { echo "the user's package left the world"; rc=1; }
+        upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+t_upd_config_user_edit() {
+    local rc=0
+    # the first attempt installs a package that changes no settings; what the user edits before
+    # the next attempt is not a change of the packages
+    r 'apk del tree >/dev/null 2>&1; rm -rf /etc/fwupdate/config-before; cp /etc/config/system /tmp/upd-system.save; ! grep -q "^P:tree$" /lib/apk/db/installed' || rc=1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['reboot'] is True and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        ! r 'test -d /etc/fwupdate/config-before' || { echo "copies are kept although no settings file changed"; rc=1; }
+        r 'uci set system.@system[0].description=mine; uci commit system' || rc=1
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done partial 120 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['result']['changed'] == []" || rc=1
+    fi
+    r 'cp /tmp/upd-system.save /etc/config/system; rm -rf /etc/fwupdate/config-before' || rc=1
+    upd_finish "$rc"
+}
+t_upd_config_before() {
+    local rc=0
+    r 'apk del tree >/dev/null 2>&1' || rc=1
+    r 'mkdir -p /etc/fwupdate/config-before; echo original > /etc/config/testcfg; echo original > /etc/fwupdate/config-before/testcfg; echo modified > /etc/config/testcfg' || rc=1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and 'testcfg' in s['result']['changed']" || rc=1
+        r 'grep -qx original /etc/fwupdate/config-before/testcfg' || { echo "config-before/testcfg was overwritten"; rc=1; }
+    fi
+    r 'rm -f /etc/config/testcfg' || rc=1
+    r 'rm -rf /etc/fwupdate/config-before' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_shared_files_revert() {
+    local rc=0
+    # a kept odhcpd whose post-install script fails: apk exits non-zero although the packages
+    # are changed. The old code went back and took odhcpd-ipv6only's files with it.
+    r "echo '$FWU_URL/upd-repo-sf-in/packages.adb' > /etc/apk/repositories.d/sf.list; apk update >/dev/null 2>&1" || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 120 || rc=1
+        r 'test -x /usr/sbin/odhcpd && test -x /etc/init.d/odhcpd && test -x /usr/sbin/odhcpd-update' || { echo "the files of odhcpd are gone"; rc=1; }
+        upd_pkg_installed odhcpd || { echo "odhcpd is not installed"; rc=1; }
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+    fi
+    r 'rm -f /etc/apk/repositories.d/sf.list' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_script_error() {
+    local rc=0 k
+    for k in up in; do
+        r "echo '$FWU_URL/upd-repo-sf-$k/packages.adb' > /etc/apk/repositories.d/sf.list; apk update >/dev/null 2>&1" || { rc=1; break; }
+        upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || { rc=1; break; }
+        upd_pending || { rc=1; break; }
+        upd_restore_run 120 || { rc=1; break; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced']) and s['result']['failed'] == []" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed after $k"; rc=1; }
+        r 'grep -qx odhcpd /etc/apk/world && ! grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "the world is wrong after $k"; rc=1; }
+        r 'rm -f /etc/apk/repositories.d/sf.list' || rc=1
+        upd_reset || rc=1
+        [ "$rc" -eq 0 ] || break
+    done
+    return "$rc"
+}
+
+t_upd_write_json_full() {
+    local rc=0 out
+    r 'sh -s' <<'EOS' > "$W/upd-wj.txt" 2>&1 || return 1
+rm -rf /tmp/full; mkdir -p /tmp/full; mount -t tmpfs -o size=8k tmpfs /tmp/full
+echo '{"state":"pending"}' > /tmp/full/a.json
+dd if=/dev/zero of=/tmp/full/fill bs=4k count=2 2>/dev/null
+ucode -e 'import { write_json } from "fwupdate.common"; import { stat } from "fs"; print(write_json("/tmp/full/a.json", { state: "running" }, true), " ", stat("/tmp/full/a.json").size, "\n");'
+umount /tmp/full; rm -rf /tmp/full
+EOS
+    out="$(cat "$W/upd-wj.txt")"
+    echo "$out" | grep -q '^false 20$' || { echo "write_json on a full file system: $out"; rc=1; }
+    return "$rc"
+}
+
+t_upd_config_after_failed() {
+    local rc=0
+    r 'apk del tree >/dev/null 2>&1; rm -rf /etc/fwupdate/config-before' || rc=1
+    upd_wget_fail 'tree-' 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        ! r 'test -d /etc/fwupdate/config-before' || { echo "the failed attempt kept its settings copy"; rc=1; }
+        r 'uci set system.@system[0].description=mine; uci commit system' || rc=1
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and 'system' not in s['result']['changed']" || rc=1
+    fi
+    r 'rm -rf /etc/fwupdate/config-before' || true
+    upd_finish "$rc"
+}
+
+t_upd_tx_mark_old_boot() {
+    local rc=0
+    r 'apk del tree >/dev/null 2>&1' || rc=1
+    upd_wget_fail 'tree-' 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"running\",\"target\":\"$FWU_TAG\",\"since\":1,\"attempts\":1,\"tx_boot_id\":\"11111111-2222-3333-4444-555555555555\"}" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'waiting' and not ('tx_boot_id' in s)" || rc=1
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[]' '[]' || rc=1
+        upd_pending || rc=1
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and s['reboot'] is False" || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_odd_entries() {
+    local rc=0 o
+    for o in 'null' '"abc"' '5'; do
+        r 'apk del tree >/dev/null 2>&1; mkdir -p /etc/fwupdate' || { rc=1; break; }
+        r "echo '{\"added\":[$o,{\"name\":\"tree\",\"entry\":\"tree\",\"conflict\":false,\"tag\":\"\",\"version\":\"1\",\"source\":\"repo\"}],\"removed\":[],\"disabled\":[],\"keys\":[],\"repos\":[],\"saved\":1,\"release\":\"x\"}' > /etc/fwupdate/packages.json" || { rc=1; break; }
+        upd_pending || { rc=1; break; }
+        upd_restore_run 90 || { rc=1; break; }
+        fwu_json /etc/fwupdate/restore.json "s['state'] in ('done', 'partial') and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        upd_finish 0 || rc=1
+        [ "$rc" -eq 0 ] || break
+    done
+    if [ "$rc" -eq 0 ]; then
+        r 'apk del tree >/dev/null 2>&1' || rc=1
+        upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+        r 'echo 123 > /etc/fwupdate/restore.json' || rc=1
+        out="$(r '/usr/libexec/fwupdate-packages restore </dev/null 2>&1; echo rc=$?')" || rc=1
+        echo "$out" | grep -q '^rc=0$' || { echo "restore with restore.json=123: $out"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_conflict_stays() {
+    local rc=0
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"partial\",\"target\":\"$FWU_TAG\",\"attempts\":1,\"finished\":1,\"reboot\":false,\"result\":{\"installed\":[],\"deps\":0,\"removed\":[],\"replaced\":[],\"disabled\":[],\"failed\":[{\"name\":\"wpad-mbedtls\",\"action\":\"conflict\",\"reason\":\"conflict\",\"message\":\"x\"}],\"manual\":[],\"changed\":[]}}" || return 1
+    r 'ubus call luci.fwupdate status' > "$W/upd-status.json" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        python3 - "$W/upd-status.json" <<'PY' || rc=1
+import json, sys
+s = json.load(open(sys.argv[1]))
+p = s.get("packages") or {}
+f = (p.get("result") or {}).get("failed") or []
+assert p.get("state") == "partial", p.get("state")
+assert any(x.get("name") == "wpad-mbedtls" and x.get("action") == "conflict" for x in f), f
+PY
+    fi
+    r 'apk del wpad-mbedtls >/dev/null 2>&1' || rc=1
+    r 'ubus call luci.fwupdate status' > "$W/upd-status.json" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        python3 - "$W/upd-status.json" <<'PY' || rc=1
+import json, sys
+s = json.load(open(sys.argv[1]))
+p = s.get("packages") or {}
+assert p.get("state") == "done", p.get("state")
+assert (p.get("result") or {}).get("failed") == [], (p.get("result") or {}).get("failed")
+PY
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_broken_download() {
+    local rc=0
+    upd_wget_fail_all 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"luci-app-wol","entry":"luci-app-wol","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 60 || rc=1
+        upd_kill_restore
+        upd_service_ok odhcpd-ipv6only /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed luci-app-wol || { echo "luci-app-wol was installed despite the broken download"; rc=1; }
+        r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after a broken download"; rc=1; }
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        upd_pkg_installed luci-app-wol || { echo "luci-app-wol was not installed after the retry"; rc=1; }
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "the retry kept the package the user removed"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_power_loss() {
+    local rc=0
+    # no-such-package stands for an image package the new release no longer has: it is in
+    # the world the user removed and in the world before the run, not in the database
+    upd_list '[{"name":"luci-app-wol","entry":"luci-app-wol","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only","no-such-package"]' || return 1
+    upd_pending || return 1
+    r 'cp /etc/apk/world /etc/fwupdate/world.before; echo no-such-package >> /etc/fwupdate/world.before' || rc=1
+    r 'apk del odhcpd-ipv6only >/dev/null 2>&1' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "the power-loss revert reinstalled the package the user removed"; rc=1; }
+        upd_pkg_installed luci-app-wol || { echo "luci-app-wol was not installed after the power-loss revert"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_old_list() {
+    local rc=0
+    upd_list '[{"name":"luci-app-wol","entry":"luci-app-wol","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || return 1
+    r 'cat /etc/fwupdate/packages.json' | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+assert set(d) == {"added", "removed", "disabled", "keys", "repos", "saved", "release"}, d
+assert all(set(a) == {"name", "entry", "conflict", "tag", "version", "source"} for a in d["added"]), d
+' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" || rc=1
+    upd_pkg_installed luci-app-wol || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_apk_fallback() {
+    local rc=0
+    r 'cp -a /usr/bin/apk /tmp/apk.real' || return 1
+    r 'sh -s' <<'EOS' || rc=1
+rm -f /usr/bin/apk
+cat > /usr/bin/apk <<'W'
+#!/bin/sh
+for a in "$@"; do
+    case "$a" in
+        --cache-packages|--cache-predownload)
+            echo "ERROR: command line: unrecognized option '${a#--}'" >&2
+            exit 1 ;;
+    esac
+done
+exec /tmp/apk.real "$@"
+W
+chmod +x /usr/bin/apk
+EOS
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[{"name":"kmod-big","entry":"kmod-big","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+        upd_pending || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'kmod-big' for i in s['result']['installed']) and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        upd_pkg_installed kmod-big || { echo "kmod-big was not installed through the fallback"; rc=1; }
+        upd_pkg_installed tree || { echo "tree was not installed through the fallback"; rc=1; }
+        r 'logread | grep -q "apk does not know --cache-packages/--cache-predownload"' || { echo "the fallback was not logged"; rc=1; }
+    fi
+    r 'rm -f /usr/bin/apk; mv /tmp/apk.real /usr/bin/apk' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_rule_repo_failure() {
+    local rc=0
+    r 'echo fake-img-ru >> /etc/apk/world' || return 1
+    upd_list '[{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"wpad-openssl","entry":"wpad-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["wpad-mbedtls","odhcpd-ipv6only","fake-img-ru"]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 120 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'tree' for i in s['result']['installed']) and any(i['name'] == 'wpad-openssl' for i in s['result']['installed']) and any(f['name'] == 'no-such-package' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed']) and any(f['name'] == 'odhcpd-ipv6only' and f['action'] == 'remove' and f['reason'] == 'skipped' for f in s['result']['failed']) and not any(f['name'] == 'fake-img-ru' for f in s['result']['failed'])" || rc=1
+        upd_service_ok wpad-openssl /usr/sbin/wpad || rc=1
+        upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only was removed"; rc=1; }
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls is still installed"; rc=1; }
+        ! r 'grep -qx fake-img-ru /etc/apk/world' || { echo "fake-img-ru is still in the world"; rc=1; }
+        r 'grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "odhcpd-ipv6only left the world"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_rule_file_package() {
+    local rc=0
+    # a package from a file that is missing does not stop an unrelated removal
+    upd_list '[{"name":"zapret","entry":"zapret><abc","conflict":false,"tag":"","version":"1","source":"file"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 90 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'tree' for i in s['result']['installed']) and 'odhcpd-ipv6only' in s['result']['removed'] and any(m['name'] == 'zapret' for m in s['result']['manual']) and s['result']['failed'] == []" || rc=1
+        upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only was not removed"; rc=1; }
+    fi
+    upd_reset || rc=1
+    # a package from a file of the same service family keeps the image's package
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[{"name":"wpad-custom","entry":"wpad-custom><abc","conflict":false,"tag":"","version":"1","source":"file"},{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '["wpad-mbedtls","odhcpd-ipv6only"]' || rc=1
+        upd_pending || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'tree' for i in s['result']['installed']) and 'odhcpd-ipv6only' in s['result']['removed'] and any(m['name'] == 'wpad-custom' for m in s['result']['manual']) and any(f['name'] == 'wpad-mbedtls' and f['action'] == 'remove' and f['reason'] == 'replacement' for f in s['result']['failed'])" || rc=1
+        upd_service_ok wpad-mbedtls /usr/sbin/wpad || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only was not removed"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_odhcpd_conflict_missing() {
+    local rc=0
+    # #22 cause (b): the removal waits in the first transaction, the second one takes it
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'odhcpd' for i in s['result']['installed']) and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced']) and any(f['name'] == 'no-such-package' for f in s['result']['failed']) and not any(f['name'] == 'odhcpd-ipv6only' for f in s['result']['failed'])" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        ! r 'grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "odhcpd-ipv6only is still in the world"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_service_kept() {
+    local rc=0
+    # a router broken by R19 saved both odhcpd packages: the second transaction takes the
+    # image's package out and must leave its service switched on
+    r '/etc/init.d/odhcpd enable' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'odhcpd' for i in s['result']['installed']) and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced'])" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        r 'grep -qx odhcpd /etc/apk/world && ! grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "the world is wrong after the second transaction"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_service_missing() {
+    local rc=0
+    # the same with a package that cannot be installed: the second transaction still takes
+    # odhcpd-ipv6only and the service stays on
+    r '/etc/init.d/odhcpd enable' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'odhcpd' for i in s['result']['installed']) and any(r['name'] == 'odhcpd-ipv6only' and r['by'] == 'odhcpd' for r in s['result']['replaced']) and any(f['name'] == 'no-such-package' for f in s['result']['failed']) and not any(f['name'] == 'odhcpd-ipv6only' for f in s['result']['failed'])" || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        r 'grep -qx odhcpd /etc/apk/world && ! grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "the world is wrong after the second transaction"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_service_off_saved() {
+    local rc=0
+    # the saved list says the user had the service off: it stays off
+    r '/etc/init.d/odhcpd enable' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    r "sed -i 's/\"disabled\":\[\]/\"disabled\":[\"odhcpd\"]/' /etc/fwupdate/packages.json" || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    upd_pkg_installed odhcpd || { echo "odhcpd was not installed"; rc=1; }
+    ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+    r '! ls /etc/rc.d/S*odhcpd >/dev/null 2>&1' || { echo "the service the user had switched off is on again"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_service_off_between() {
+    local rc=0
+    # the user switched the service off between two attempts: the second transaction must
+    # not switch it on again
+    r '/etc/init.d/odhcpd enable' || return 1
+    r 'apk add odhcpd >/dev/null 2>&1' || return 1
+    r '/etc/init.d/odhcpd disable' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    upd_pkg_installed odhcpd || { echo "odhcpd was not installed"; rc=1; }
+    ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+    r '! ls /etc/rc.d/S*odhcpd >/dev/null 2>&1' || { echo "the service the user switched off is on again"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_tx2_download() {
+    local rc=0
+    # the second transaction needs a download: it happens before the image's package is
+    # taken out; both packages stay and the next attempt finishes
+    r '/etc/init.d/odhcpd enable' || return 1
+    r 'apk add odhcpd >/dev/null 2>&1' || return 1
+    r 'rm -f /var/cache/apk/*.apk' || return 1
+    upd_wget_fail_all 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 120 || rc=1
+        upd_pkg_installed odhcpd || { echo "odhcpd is gone after the failed download"; rc=1; }
+        upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is gone after the failed download"; rc=1; }
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_done done 120 || rc=1
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed after the second attempt"; rc=1; }
+        r 'grep -qx odhcpd /etc/apk/world && ! grep -qx odhcpd-ipv6only /etc/apk/world' || { echo "the world is wrong after the second attempt"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_tx2_failed_entry() {
+    local rc=0
+    # an uncached first transaction, then a failed download in the second one: the image's
+    # package is listed once, as the package the failed second transaction had to take out
+    r 'cp -a /usr/bin/apk /tmp/upd-apk-real' || return 1
+    printf '#!/bin/sh\ncase "$*" in *--cache-predownload*add*) /tmp/upd-apk-real "$@"; rc=$?; cp /tmp/upd-wget-fail /usr/bin/wget; chmod +x /usr/bin/wget; rm -f /var/cache/apk/*.apk; exit $rc;; esac\nexec /tmp/upd-apk-real "$@"\n' > "$W/upd-apk"
+    r 'rm -f /usr/bin/apk; cat > /usr/bin/apk; chmod +x /usr/bin/apk' < "$W/upd-apk" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_wget_save || rc=1
+        printf '#!/bin/sh\ncase "$*" in *packages.adb*) ;; *apk*) echo "wget: Failed to send request: Operation not permitted" >&2; exit 4 ;; esac\nexec -a wget /bin/uclient-fetch "$@"\n' > "$W/upd-wget-fail"
+        r 'cat > /tmp/upd-wget-fail' < "$W/upd-wget-fail" || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["odhcpd-ipv6only"]' || rc=1
+        upd_pending || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 120 || rc=1
+        upd_pkg_installed odhcpd || { echo "odhcpd is gone after the failed second transaction"; rc=1; }
+        upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is gone after the failed second transaction"; rc=1; }
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+        fwu_json /etc/fwupdate/restore.json "len([f for f in s['result']['failed'] if f['name'] == 'odhcpd-ipv6only']) == 1 and any(f['name'] == 'odhcpd-ipv6only' and f['reason'] == 'shared' for f in s['result']['failed'])" || rc=1
+    fi
+    upd_wget_restore
+    r 'rm -f /usr/bin/apk; mv /tmp/upd-apk-real /usr/bin/apk' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r '/usr/libexec/fwupdate-packages retry' || rc=1
+        upd_restore_wait_state_any 120 partial done || rc=1
+        local n=0
+        while [ "$n" -lt 30 ] && ! upd_restore_gone; do sleep 1; n=$((n + 1)); done
+        upd_restore_gone || rc=1
+        upd_pkg_installed odhcpd || { echo "odhcpd was not installed after the retry"; rc=1; }
+        ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed after the retry"; rc=1; }
+        upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_split_removal() {
+    local rc=0
+    # two packages share one removal, a third package is missing: the removal they do not
+    # need (dnsmasq) stays
+    upd_list '[{"name":"hostapd-openssl","entry":"hostapd-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"wpa-supplicant-openssl","entry":"wpa-supplicant-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"dnsmasq-missing","entry":"dnsmasq-missing","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq","wpad-mbedtls"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'hostapd-openssl' for i in s['result']['installed']) and any(i['name'] == 'wpa-supplicant-openssl' for i in s['result']['installed']) and any(f['name'] == 'dnsmasq-missing' and f['action'] == 'install' and f['reason'] == 'not_found' for f in s['result']['failed'])" || rc=1
+        upd_pkg_installed hostapd-openssl || { echo "hostapd-openssl was not installed"; rc=1; }
+        upd_pkg_installed wpa-supplicant-openssl || { echo "wpa-supplicant-openssl was not installed"; rc=1; }
+        upd_pkg_installed dnsmasq || { echo "dnsmasq was removed"; rc=1; }
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls is still installed"; rc=1; }
+        r 'grep -qx dnsmasq /etc/apk/world' || { echo "dnsmasq left the world"; rc=1; }
+        upd_service_ok dnsmasq /usr/sbin/dnsmasq || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_hostapd_utils_file() {
+    local rc=0
+    # hostapd-utils is a helper, not a Wi-Fi daemon: a package from a file with that name
+    # does not keep wpad-mbedtls and does not stop wpad-openssl
+    upd_list '[{"name":"wpad-openssl","entry":"wpad-openssl","conflict":false,"tag":"","version":"1","source":"repo"},{"name":"hostapd-utils","entry":"hostapd-utils><abc","conflict":false,"tag":"","version":"1","source":"file"}]' '["wpad-mbedtls"]' || return 1
+    upd_pending || return 1
+    upd_restore_run 120 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'partial' and any(i['name'] == 'wpad-openssl' for i in s['result']['installed']) and any(m['name'] == 'hostapd-utils' for m in s['result']['manual'])" || rc=1
+        upd_pkg_installed wpad-openssl || { echo "wpad-openssl was not installed"; rc=1; }
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls is still installed"; rc=1; }
+        upd_service_ok wpad-openssl /usr/sbin/wpad || rc=1
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_lost_dnsmasq() {
+    local rc=0
+    # an earlier failure took dnsmasq, and its download fails again: the name in the world
+    # stays and the next attempt installs it
+    r 'cp /etc/apk/world /etc/fwupdate/world.before' || return 1
+    r 'apk del dnsmasq >/dev/null 2>&1' || return 1
+    upd_wget_fail 'dnsmasq-' 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_list '[{"name":"dnsmasq-missing","entry":"dnsmasq-missing","conflict":false,"tag":"","version":"1","source":"repo"}]' '["dnsmasq"]' || rc=1
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"pending\",\"target\":\"$FWU_TAG\",\"since\":1,\"attempts\":0}" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state waiting 90 || rc=1
+        upd_kill_restore
+        r 'grep -qx dnsmasq /etc/apk/world' || { echo "dnsmasq is not back in the world after the failed attempt"; rc=1; }
+    fi
+    upd_wget_restore
+    if [ "$rc" -eq 0 ]; then
+        upd_pending || rc=1
+        upd_restore_run 120 || rc=1
+        upd_pkg_installed dnsmasq || { echo "dnsmasq did not come back"; rc=1; }
+        r 'test -x /usr/sbin/dnsmasq && grep -qx dnsmasq /etc/apk/world' || { echo "dnsmasq is not installed and in the world"; rc=1; }
+    fi
+    upd_finish "$rc"
+}
+
+t_upd_repaired_world() {
+    local rc=0
+    r 'apk del wpad-mbedtls >/dev/null 2>&1' || return 1
+    r 'apk add wpad-openssl >/dev/null 2>&1' || return 1
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    r ': > /etc/apk/world' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+        upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+        upd_pkg_installed wpad-openssl || { echo "wpad-openssl was lost"; rc=1; }
+        ! upd_pkg_installed wpad-mbedtls || { echo "wpad-mbedtls came back"; rc=1; }
+        r '! grep -qx wpad-mbedtls /etc/apk/world && grep -qx wpad-openssl /etc/apk/world' || { echo "the repaired world is wrong: $(r 'grep ^wpad /etc/apk/world')"; rc=1; }
+        r 'apk add --simulate tree >/dev/null 2>&1' || { echo "apk add fails after the repaired world"; rc=1; }
+    fi
+    r 'apk del wpad-openssl >/dev/null 2>&1' || true
+    upd_finish "$rc"
+}
+
+t_upd_outcome_download() {
+    local rc=0
+    # an already-installed package (not in the world) whose tagged upgrade download fails
+    r 'apk add odhcpd >/dev/null 2>&1' || return 1
+    r 'sed -i "/^odhcpd$/d" /etc/apk/world' || return 1
+    r "echo '@upd $FWU_URL/upd-repo-two/packages.adb' >> /etc/apk/repositories.d/customfeeds.list" || return 1
+    r 'apk update >/dev/null 2>&1' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd@upd","conflict":false,"tag":"@upd","version":"1","source":"tag"}]' '[]' || rc=1
+    upd_pending || rc=1
+    upd_wget_fail 'upd-repo-two/odhcpd' 'wget: Failed to send request: Operation not permitted' 4 || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_start || rc=1
+        upd_restore_wait_state_any 90 waiting partial failed done || rc=1
+        upd_kill_restore
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'waiting'" || { echo "a failed download counted as done: $(r 'cat /etc/fwupdate/restore.json')"; rc=1; }
+        ! r 'grep -q "^odhcpd@" /etc/apk/world' || { echo "the failed tagged upgrade stayed in the world"; rc=1; }
+    fi
+    upd_wget_restore
+    r "sed -i '\\,@upd .*/upd-repo-two/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || rc=1
+    r 'apk update >/dev/null 2>&1' || rc=1
+    r 'apk del odhcpd >/dev/null 2>&1' || true
+    upd_finish "$rc"
+}
+
+t_upd_outcome_conflict() {
+    local rc=0
+    upd_list '[{"name":"biga","entry":"!biga","conflict":true,"tag":"","version":null,"source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    r 'cp -a /usr/bin/apk /tmp/upd-apk-real' || return 1
+    cat > "$W/upd-apk" <<'EOS'
+#!/bin/sh
+case "$*" in
+  *--simulate*|*update*|*query*|*list*|*info*) exec /tmp/upd-apk-real "$@" ;;
+  *add*) echo "ERROR: simulated apk add failure" >&2; exit 1 ;;
+esac
+exec /tmp/upd-apk-real "$@"
+EOS
+    r 'rm -f /usr/bin/apk; cat > /usr/bin/apk; chmod +x /usr/bin/apk' < "$W/upd-apk" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'failed'" || rc=1
+        ! r 'grep -qx "!biga" /etc/apk/world' || { echo "the failed !name entry stayed in the world"; rc=1; }
+    fi
+    r 'rm -f /usr/bin/apk; mv /tmp/upd-apk-real /usr/bin/apk' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_outcome_whole() {
+    local rc=0
+    # a script error counts as done only when the files of the package are there
+    r "echo '$FWU_URL/upd-repo-broken/packages.adb' > /etc/apk/repositories.d/broken.list; apk update >/dev/null 2>&1" || return 1
+    upd_list '[{"name":"broken","entry":"broken","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+    upd_pending || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 90 || rc=1
+        fwu_json /etc/fwupdate/restore.json "s['state'] == 'failed' and 'lib/apk/exec/' in s.get('error', '')" || rc=1
+        ! upd_pkg_installed broken || { echo "broken stayed installed without its file"; rc=1; }
+    fi
+    r 'rm -f /etc/apk/repositories.d/broken.list' || rc=1
+    r 'apk update >/dev/null 2>&1' || rc=1
+    r 'if apk info -e broken >/dev/null 2>&1; then apk del broken >/dev/null 2>&1; fi' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_restore_takeover() {
+    local rc=0 n
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    r 'apk del tree >/dev/null 2>&1' || return 1
+    upd_wget_fail_all 'wget: Failed to send request: Operation not permitted' 4 || return 1
+    upd_restore_start || rc=1
+    upd_restore_wait_state_any 90 waiting done partial failed || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'waiting'" || rc=1
+    r 'rm -f /tmp/fwupdate/restore.pid' || rc=1
+    sleep 3
+    n="$(r 'pgrep -f "^(/usr/bin/)?ucode /usr/(libexec/fwupdate-packages|share/fwupdate/cmd/fwupdate-packages[.]uc) restore" | wc -l')" || rc=1
+    [ "${n:-0}" -ge 1 ] || { echo "the restore stopped when its pid file was deleted"; rc=1; }
+    upd_restore_start || rc=1
+    sleep 5
+    n="$(r 'pgrep -f "^(/usr/bin/)?ucode /usr/(libexec/fwupdate-packages|share/fwupdate/cmd/fwupdate-packages[.]uc) restore" | wc -l')" || rc=1
+    [ "${n:-0}" -le 2 ] || { echo "a superseded restore is still running: $n processes"; rc=1; }
+    upd_kill_restore
+    upd_wget_restore
+    upd_finish "$rc"
+}
+
+t_upd_boot_twice() {
+    local rc=0
+    upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"requested\",\"target\":\"$FWU_TAG\",\"requested\":1}" || return 1
+    r '/usr/libexec/fwupdate-packages boot >/dev/null 2>&1' || return 1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'pending' and s['target'] == '$FWU_TAG'" || rc=1
+    r '/usr/libexec/fwupdate-packages boot >/dev/null 2>&1' || rc=1
+    fwu_json /etc/fwupdate/restore.json "s['state'] == 'pending' and s['target'] == '$FWU_TAG'" || { echo "the second boot removed the pending restore"; rc=1; }
+    upd_write /etc/fwupdate/restore.json '{"state":"pending","target":"other","since":1,"attempts":0}' || rc=1
+    r '/usr/libexec/fwupdate-packages boot >/dev/null 2>&1' || rc=1
+    ! r 'test -e /etc/fwupdate/restore.json' || { echo "another release did not clear the pending restore"; rc=1; }
+    upd_write /etc/fwupdate/restore.json "{\"state\":\"pending\",\"target\":\"$FWU_TAG\",\"since\":1,\"attempts\":1}" || rc=1
+    r '/usr/libexec/fwupdate-packages boot >/dev/null 2>&1' || rc=1
+    ! r 'test -e /etc/fwupdate/restore.json' || { echo "a tried restore was not cleared"; rc=1; }
+    upd_finish "$rc"
+}
+
+t_upd_save_full() {
+    local rc=0 save_rc req_rc
+    r 'mount -t tmpfs -o size=4k tmpfs /etc/fwupdate' || return 1
+    r 'dd if=/dev/zero of=/etc/fwupdate/fill bs=1k count=4 2>/dev/null || true' || true
+    save_rc=0
+    r '/usr/libexec/fwupdate-packages save >/tmp/upd-save.out 2>&1' || save_rc=1
+    [ "$save_rc" -ne 0 ] || { echo "save succeeded on a full /etc/fwupdate"; rc=1; }
+    req_rc=0
+    r "/usr/libexec/fwupdate-packages request $FWU_TAG >/tmp/upd-req.out 2>&1" || req_rc=1
+    [ "$req_rc" -ne 0 ] || { echo "request succeeded on a full /etc/fwupdate"; rc=1; }
+    r 'test ! -e /etc/fwupdate/restore.json' || { echo "a failed request wrote restore.json"; rc=1; }
+    r 'umount /etc/fwupdate' || rc=1
+    # a state file that cannot be written is reported too
+    r 'mount -t tmpfs -o size=64k tmpfs /etc/fwupdate' || rc=1
+    r 'mkdir -p /etc/fwupdate/restore.json' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        req_rc=0
+        r "/usr/libexec/fwupdate-packages request $FWU_TAG >/tmp/upd-req2.out 2>&1" || req_rc=1
+        [ "$req_rc" -ne 0 ] || { echo "request succeeded without writing its state"; rc=1; }
+        r 'test -d /etc/fwupdate/restore.json' || { echo "the unwritable state path was replaced"; rc=1; }
+    fi
+    r 'umount /etc/fwupdate' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_world_before_second() {
+    local rc=0
+    r 'apk del tree >/dev/null 2>&1' || return 1
+    upd_wget_save || return 1
+    printf '#!/bin/sh\ncase "$*" in *packages.adb*) ;; *tree-*) dd if=/dev/zero of=/etc/fwupdate/fill bs=1k count=120 2>/dev/null || true;; esac\nexec -a wget /bin/uclient-fetch "$@"\n' > "$W/upd-wget"
+    r 'rm -f /usr/bin/wget; cat > /usr/bin/wget; chmod +x /usr/bin/wget' < "$W/upd-wget" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r 'mount -t tmpfs -o size=128k tmpfs /etc/fwupdate' || rc=1
+    fi
+    if [ "$rc" -eq 0 ]; then
+        upd_list '[{"name":"tree","entry":"tree","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || rc=1
+        upd_pending || rc=1
+        if [ "$rc" -eq 0 ]; then
+            upd_restore_run 120 || rc=1
+            if [ "$rc" -eq 0 ]; then
+                fwu_json /etc/fwupdate/restore.json "s['state'] == 'done' and any(i['name'] == 'tree' for i in s['result']['installed'])" || rc=1
+                upd_pkg_installed tree || { echo "tree was not installed"; rc=1; }
+            fi
+        fi
+        r 'umount /etc/fwupdate' || rc=1
+    fi
+    upd_wget_restore
+    upd_finish "$rc"
+}
+
+t_upd_tx_boot_id_second() {
+    local rc=0
+    r 'apk add odhcpd >/dev/null 2>&1' || return 1
+    upd_list '[{"name":"odhcpd","entry":"odhcpd","conflict":false,"tag":"","version":"1","source":"repo"}]' '[]' || return 1
+    upd_pending || return 1
+    r 'cp -a /usr/bin/apk /tmp/upd-apk-real' || return 1
+    printf '%s\n' '#!/bin/sh' 'case "$*" in *--force-reinstall*) cp /etc/fwupdate/restore.json /tmp/upd-tx2.json 2>/dev/null;; esac' 'exec /tmp/upd-apk-real "$@"' > "$W/upd-apk"
+    r 'rm -f /usr/bin/apk; cat > /usr/bin/apk; chmod +x /usr/bin/apk' < "$W/upd-apk" || rc=1
+    if [ "$rc" -eq 0 ]; then
+        upd_restore_run 120 || rc=1
+        if [ "$rc" -eq 0 ]; then
+            fwu_json /tmp/upd-tx2.json "'tx_boot_id' in s and s['state'] == 'running'" || { echo "no transaction mark during the second transaction"; rc=1; }
+            fwu_json /etc/fwupdate/restore.json "s['state'] == 'done'" || rc=1
+            upd_service_ok odhcpd /usr/sbin/odhcpd || rc=1
+            ! upd_pkg_installed odhcpd-ipv6only || { echo "odhcpd-ipv6only is still installed"; rc=1; }
+        fi
+    fi
+    r 'rm -f /usr/bin/apk; mv /tmp/upd-apk-real /usr/bin/apk' || rc=1
+    upd_finish "$rc"
+}
+
+t_upd_page_conflict_text() {
+    local rc=0
+    r 'cat /www/luci-static/resources/fwupdate/packages.js' > "$W/upd-packages.js" || return 1
+    r 'cat /www/luci-static/resources/fwupdate/notice.js' > "$W/upd-notice.js" || return 1
+    python3 - "$W/upd-packages.js" "$W/upd-notice.js" <<'PY' || rc=1
+import re
+import sys
+p = open(sys.argv[1]).read()
+n = open(sys.argv[2]).read()
+label = "Still installed, although your package list excludes them"
+heading = "Some firmware packages you removed are still installed."
+for text, name in ((p, 'packages.js'), (n, 'notice.js')):
+    if label not in text:
+        print('%s: no wording for a !name entry that stays installed' % name)
+        sys.exit(1)
+    if re.search(r"_\s*\(\s*['\"]Still installed['\"]\s*\)", text):
+        print('%s: the old wording for a !name entry is still there' % name)
+        sys.exit(1)
+    if re.search(r"action\s*!=\s*['\"]remove['\"]", text):
+        print('%s: a failed !name entry is still listed as not installed' % name)
+        sys.exit(1)
+    if not re.search(r"action\s*==\s*['\"]install['\"]", text):
+        print('%s: only install failures may be called not installed' % name)
+        sys.exit(1)
+    for old in ("Your packages could not be removed.", "Some of your packages could not be removed."):
+        if old in text:
+            print('%s: the old heading is still there: %s' % (name, old))
+            sys.exit(1)
+if heading not in p:
+    print('packages.js: no heading for a result without failed installations')
+    sys.exit(1)
+if not re.search(r"packageList\s*\(\s*_\s*\(\s*['\"]" + re.escape(label) + r"['\"]\s*\)", p):
+    print('packages.js: the !name entries are not listed as names only')
+    sys.exit(1)
+if not re.search(r"namesLine\s*\(\s*_\s*\(\s*['\"]" + re.escape(label) + r"['\"]\s*\)", n):
+    print('notice.js: the !name entries are not listed as names only')
+    sys.exit(1)
+PY
+    return "$rc"
 }
 
 test_update_group() {
@@ -3596,6 +5222,85 @@ EOS
     check "the packages are restored from the served repository and the router restarts" t_fwu_restore
     check "kmod-dummy, tree and the finished restore; luci-app-wol stays removed" t_fwu_restored
     check "no DNS lookup of the router reaches the ISP across the flash" t_fwu_no_leak
+    if upd_repo_setup; then
+        result "PASS  the updater's test repository with replacement stubs is served"
+    else
+        result "FAIL  the updater's test repository with replacement stubs is served"
+        FAILS=$((FAILS + 1))
+        fwu_stop
+        group_done Update
+        return
+    fi
+    r '/etc/init.d/fwupdate stop' || true
+    upd_world_save || true
+    r 'cp /etc/fwupdate/packages.json /etc/fwupdate/packages.user.json' || true
+    r 'mv /sbin/reboot /sbin/reboot.real; printf "#!/bin/sh\nexit 0\n" > /sbin/reboot; chmod +x /sbin/reboot' || true
+    check "Keep my packages: a missing package keeps the removals waiting" t_upd_missing_package
+    check "Keep my packages: an unrelated failure keeps the other removals waiting" t_upd_unrelated_failure
+    check "Keep my packages: a package removed on purpose goes when nothing failed" t_upd_service_removal
+    check "Keep my packages: a missing wpad replacement keeps wpad-mbedtls" t_upd_replacement_missing
+    check "Keep my packages: a missing dnsmasq replacement keeps dnsmasq" t_upd_replacement_missing_dnsmasq
+    check "Keep my packages: a missing replacement with an unrelated name keeps the service package" t_upd_replacement_missing_unknown
+    check "Keep my packages: a broken download of dnsmasq-full leaves dnsmasq; the next attempt finishes" t_upd_repl_download_network
+    check "Keep my packages: a failed download of wpad-openssl leaves wpad-mbedtls; the next attempt finishes" t_upd_repl_download_space
+    check "Keep my packages: two 15 MB packages are downloaded once each and leave only the cache in RAM" t_upd_no_double_download
+    check "Keep my packages: a full package cache falls back to installing during the transaction" t_upd_cache_full
+    check "Keep my packages: a feed that does not answer leaves wpad-mbedtls; the next attempt finishes" t_upd_repl_feed_down
+    check "Keep my packages: after a power loss before the replacement dnsmasq is back; the next attempt finishes" t_upd_power_loss_replacement
+    check "Keep my packages: a second attempt reports the whole result" t_upd_result_after_retry
+    check "Keep my packages: Try again without a change does not restart the router" t_upd_retry_no_restart
+    check "Keep my packages: a run stopped after the transaction restarts at the next attempt" t_upd_stopped_after_transaction
+    check "Keep my packages: a list saved on a router broken by R19 replaces odhcpd-ipv6only" t_upd_broken_r19_list
+    check "Keep my packages: the same with a replacement from a tagged repository" t_upd_broken_tagged_list
+    check "Keep my packages: two -ru names in the world do not stop the good packages" t_upd_broken_ru_list
+    check "Keep my packages: an empty world.before does not wipe the world" t_upd_empty_world_before
+    check "Keep my packages: a !name entry neither removes the service package nor counts as its replacement" t_upd_conflict_entries
+    check "Keep my packages: a warning from apk query does not drop dnsmasq" t_upd_query_warning
+    check "Keep my packages: an already-installed tagged replacement keeps its tag and version" t_upd_tagged_installed
+    check "Keep my packages: a failed attempt that changed nothing leaves no transaction mark" t_upd_tx_boot_id_failed
+    check "Keep my packages: a package removed before and back in the world stays removed" t_upd_removed_in_world
+    check "Keep my packages: a kept package that is no longer installed leaves the result" t_upd_drop_installed
+    check "Keep my packages: a second attempt keeps the settings files of the first" t_upd_config_before
+    check "Keep my packages: a failing script of a package does not undo the restore" t_upd_shared_files_revert
+    check "Keep my packages: a failing script of a package does not undo the transaction" t_upd_script_error
+    check "Keep my packages: a full flash keeps the old JSON file" t_upd_write_json_full
+    check "Keep my packages: a failed attempt drops its settings copy" t_upd_config_after_failed
+    check "Keep my packages: a failed attempt without a cache leaves the image's files and no first-boot script" t_upd_revert_files
+    check "Keep my packages: what the user installs during a failed attempt stays" t_upd_user_change_kept
+    check "Keep my packages: a setting the user edits between two attempts is not reported" t_upd_config_user_edit
+    check "Keep my packages: a transaction mark of an earlier boot does not restart the router" t_upd_tx_mark_old_boot
+    check "Keep my packages: odd entries in the saved list are left out and named" t_upd_odd_entries
+    check "Keep my packages: a !name entry stays in the result while its package is installed" t_upd_conflict_stays
+    check "Keep my packages: a broken download leaves a package list apk can fulfil" t_upd_broken_download
+    check "Keep my packages: a power loss after the removals leaves a package list apk can fulfil" t_upd_power_loss
+    check "Keep my packages: a list from an older release works" t_upd_old_list
+    check "the updater falls back when apk does not know the cache options" t_upd_apk_fallback
+    check "Keep my packages: a failing repository package leaves unrelated removals and takes the one it replaces" t_upd_rule_repo_failure
+    check "Keep my packages: a missing package from a file leaves unrelated removals and keeps its service family" t_upd_rule_file_package
+    check "Keep my packages: the removal of odhcpd-ipv6only waits and the second transaction takes it" t_upd_odhcpd_conflict_missing
+    check "Keep my packages: the second transaction leaves the service of odhcpd switched on" t_upd_service_kept
+    check "Keep my packages: the service of odhcpd stays on when another package is missing" t_upd_service_missing
+    check "Keep my packages: a service the user had switched off in the saved list stays off" t_upd_service_off_saved
+    check "Keep my packages: a service switched off between the attempts stays off" t_upd_service_off_between
+    check "Keep my packages: the second transaction downloads before it takes the image's package out" t_upd_tx2_download
+    check "Keep my packages: a failed second transaction lists odhcpd-ipv6only once" t_upd_tx2_failed_entry
+    check "Keep my packages: two packages for one removal while a third is missing keep dnsmasq" t_upd_split_removal
+    check "Keep my packages: hostapd-utils from a file does not hold up wpad-openssl" t_upd_hostapd_utils_file
+    check "Keep my packages: a dnsmasq an earlier failure took comes back with the next attempt" t_upd_lost_dnsmasq
+    check "Keep my packages: an empty world with wpad-openssl installed is rebuilt from the installed packages" t_upd_repaired_world
+    check "Keep my packages: a failed download of an installed tagged upgrade is not a success" t_upd_outcome_download
+    check "Keep my packages: a conflict-only plan that fails is not done" t_upd_outcome_conflict
+    check "Keep my packages: a failing script without its files is not done" t_upd_outcome_whole
+    check "Keep my packages: a second restore takes over from the first" t_upd_restore_takeover
+    check "Keep my packages: the first boot scripts may leave a pending restore for the installed release" t_upd_boot_twice
+    check "Keep my packages: save and request report a failed write" t_upd_save_full
+    check "Keep my packages: a full flash after the first transaction does not fail a finished restore" t_upd_world_before_second
+    check "Keep my packages: the second transaction has its transaction mark when the first was empty" t_upd_tx_boot_id_second
+    check "Keep my packages: the page lists a !name entry that stays installed as still installed" t_upd_page_conflict_text
+    r 'sleep 12; mv /sbin/reboot.real /sbin/reboot' || true
+    r "sed -i '\\,upd-repo/packages.adb,d; \\,upd-repo-nowpad/packages.adb,d; \\,upd-repo-down/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || true
+    r 'rm -f /etc/apk/keys/fwu-upd.pub' || true
+    r 'cp /etc/fwupdate/packages.user.json /etc/fwupdate/packages.json; rm -f /etc/fwupdate/packages.user.json /etc/fwupdate/restore.json; true'
     if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
     [ "$FAILS" -eq "$f0" ] && FWU_UPDATE_DONE=1
     fwu_stop
