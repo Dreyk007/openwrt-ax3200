@@ -2935,8 +2935,8 @@ rm -f /tmp/fwu-release.new
 EOS
     r "uci set fwupdate.settings.url='$FWU_URL/release.json'; uci commit fwupdate" || return 1
     r 'cat > /etc/apk/repositories.d/customfeeds.list' < <(printf '%s\n' $FWU_REPO_URLS) || return 1
-    r ': > /etc/apk/repositories.d/distfeeds.list
-       apk update' | grep -q 'OK: [1-9][0-9]* distinct packages available'
+    r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list
+       apk update" | grep -q 'OK: [1-9][0-9]* distinct packages available'
 }
 
 t_fwu_user_changes() {
@@ -3465,8 +3465,8 @@ t_fwu_after() {
 t_fwu_restore() { # the image's distfeeds cannot answer here: empty them, retry, wait for the end
     local old_id new_id st deadline
     old_id="$(r 'cat /proc/sys/kernel/random/boot_id')"
-    r ': > /etc/apk/repositories.d/distfeeds.list
-       /usr/libexec/fwupdate-packages retry' || return 1
+    r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list
+       /usr/libexec/fwupdate-packages retry" || return 1
     st=""
     deadline=$(( $(date +%s) + 300 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -5137,6 +5137,43 @@ PY
     return "$rc"
 }
 
+t_upd_distfeeds() {
+    local rom=/rom/etc/apk/repositories.d/distfeeds.list
+    r 'cp /etc/apk/repositories.d/distfeeds.list /etc/fwupdate/distfeeds.bench' || return 1
+    r ': > /etc/apk/repositories.d/distfeeds.list' || return 1
+    r '/etc/init.d/fwupdate restart' || return 1
+    r "cmp -s /etc/apk/repositories.d/distfeeds.list $rom" || { echo "an empty list was not restored"; return 1; }
+    r 'rm -f /etc/apk/repositories.d/distfeeds.list' || return 1
+    r '/etc/init.d/fwupdate restart' || return 1
+    r "cmp -s /etc/apk/repositories.d/distfeeds.list $rom" || { echo "a missing list was not restored"; return 1; }
+    r 'printf "# a comment\n" > /etc/apk/repositories.d/distfeeds.list' || return 1
+    r '/etc/init.d/fwupdate restart' || return 1
+    r 'grep -q "^# a comment$" /etc/apk/repositories.d/distfeeds.list' || { echo "a comment list was changed"; return 1; }
+    r 'uci set fwupdate.settings.disabled=1; uci commit fwupdate; : > /etc/apk/repositories.d/distfeeds.list; /etc/init.d/fwupdate restart; test ! -s /etc/apk/repositories.d/distfeeds.list' || { echo "the list was restored with build updates off"; return 1; }
+    r 'uci delete fwupdate.settings.disabled; uci commit fwupdate' || return 1
+    # a failed copy must not replace the old list
+    local rc=0
+    r 'mount -t tmpfs -o size=1k tmpfs /etc/apk/repositories.d' || return 1
+    r ': > /etc/apk/repositories.d/distfeeds.list' || rc=1
+    r 'dd if=/dev/zero of=/etc/apk/repositories.d/fill bs=1k count=1' || rc=1
+    r '/etc/init.d/fwupdate restart' || rc=1
+    if [ "$rc" -eq 0 ]; then
+        r 'test ! -s /etc/apk/repositories.d/distfeeds.list' || { echo "a failed copy replaced the empty list"; rc=1; }
+        r 'test ! -e /etc/apk/repositories.d/distfeeds.new' || { echo "the failed copy left its temporary file"; rc=1; }
+    fi
+    r 'umount /etc/apk/repositories.d' || rc=1
+    [ "$rc" -eq 0 ] || return 1
+    r 'logread | grep -q "could not restore the distfeeds.list from /rom"' || { echo "no failed-repair log line"; return 1; }
+    r 'cp /etc/fwupdate/distfeeds.bench /etc/apk/repositories.d/distfeeds.list' || return 1
+    r 'rm -f /etc/fwupdate/restore.json' || return 1
+    r ': > /etc/apk/repositories.d/distfeeds.list' || return 1
+    self_reboot_wait 'reboot' || return 1
+    wait_for 60 r true || return 1
+    wait_for 60 r "cmp -s /etc/apk/repositories.d/distfeeds.list $rom" || { echo "an empty list was not restored after a reboot"; return 1; }
+    r 'cp /etc/fwupdate/distfeeds.bench /etc/apk/repositories.d/distfeeds.list' || return 1
+    r 'logread | grep -q "the distfeeds.list was restored from /rom"' || { echo "no repair log line"; return 1; }
+}
+
 test_update_group() {
     local rel line out f0
     group_start
@@ -5300,6 +5337,7 @@ EOS
     r 'sleep 12; mv /sbin/reboot.real /sbin/reboot' || true
     r "sed -i '\\,upd-repo/packages.adb,d; \\,upd-repo-nowpad/packages.adb,d; \\,upd-repo-down/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || true
     r 'rm -f /etc/apk/keys/fwu-upd.pub' || true
+    check "an empty or missing distfeeds.list comes back from /rom; comments stay; nothing with build updates off; again after a reboot" t_upd_distfeeds
     r 'cp /etc/fwupdate/packages.user.json /etc/fwupdate/packages.json; rm -f /etc/fwupdate/packages.user.json /etc/fwupdate/restore.json; true'
     if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
     [ "$FAILS" -eq "$f0" ] && FWU_UPDATE_DONE=1
@@ -5630,7 +5668,7 @@ EOS
 t_onoff_early() { # no connection, then it is back: the restore starts before its next attempt is due
     local st next tried rc=0
     fwu_onoff_restore_wait || return 1
-    r ': > /etc/apk/repositories.d/distfeeds.list'
+    r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list"
     fwu_stop
     r '/usr/libexec/fwupdate-packages retry' || rc=1
     st=""
@@ -5818,7 +5856,7 @@ test_onoff_group() {
         return
     fi
     if ! r "cat > /etc/apk/repositories.d/customfeeds.list" < <(printf '%s\n' $FWU_REPO_URLS) ||
-       ! r ': > /etc/apk/repositories.d/distfeeds.list'; then
+       ! r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list"; then
         result "FAIL  the onoff group points apk at the served repositories"
         FAILS=$((FAILS + 1))
         fwu_stop
@@ -6312,8 +6350,8 @@ rb_restore_after_flash() { # <label>: packages restore in the image now running,
         sleep 2
     done
     # the image's own distfeeds cannot answer here: empty them, retry, wait for the end
-    r ': > /etc/apk/repositories.d/distfeeds.list
-       /usr/libexec/fwupdate-packages retry' || return 1
+    r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list
+       /usr/libexec/fwupdate-packages retry" || return 1
     st=""
     deadline=$(( $(date +%s) + 360 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -7124,7 +7162,7 @@ PY
 t_dg_user_changes() {
     # the r16 image's own distfeeds point at downloads.openwrt.org, which the bench cannot
     # reach; the served repositories are what this group checks
-    r ': > /etc/apk/repositories.d/distfeeds.list' || return 1
+    r "echo '# the bench uses its own repositories' > /etc/apk/repositories.d/distfeeds.list" || return 1
     r 'apk add tree' || return 1
     r 'apk del luci-app-wol luci-i18n-wol-ru' || return 1
 }

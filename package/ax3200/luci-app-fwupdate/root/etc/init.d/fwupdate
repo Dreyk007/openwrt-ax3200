@@ -15,6 +15,22 @@ start_service() {
 		return 0
 	fi
 
+	# An empty distfeeds.list is not a choice: a mirror tool leaves it behind when it is
+	# interrupted before the file reaches the flash. A list with any text, comments too,
+	# is the user's. Put the image's list back when the file is missing or white only.
+	local distfeeds=/etc/apk/repositories.d/distfeeds.list
+	if [ -f /rom/etc/apk/repositories.d/distfeeds.list ] &&
+	   { [ ! -e "$distfeeds" ] || { [ -f "$distfeeds" ] && ! grep -q '[^[:space:]]' "$distfeeds"; }; }; then
+		mkdir -p /etc/apk/repositories.d
+		local tmp=/etc/apk/repositories.d/distfeeds.new
+		if cp /rom/etc/apk/repositories.d/distfeeds.list "$tmp" && sync && mv "$tmp" "$distfeeds"; then
+			logger -t fwupdate 'the distfeeds.list was restored from /rom'
+		else
+			rm -f "$tmp"
+			logger -t fwupdate 'could not restore the distfeeds.list from /rom'
+		fi
+	fi
+
 	config_get_bool enabled settings enabled 1
 	if [ "$enabled" = 1 ]; then
 		procd_open_instance check
