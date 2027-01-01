@@ -203,7 +203,10 @@ function status() {
 		// the pages count the seconds to the next attempt on it (packages.next_up)
 		uptime: +split(readfile('/proc/uptime') || '0', ' ')[0],
 		// the time of the last boot: whether the restart after a restore has happened yet
-		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1]
+		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1],
+		// the current boot: a restart after a restore is pending while this equals
+		// packages.boot_id, independent of the router's clock before NTP
+		boot_id: trim(readfile('/proc/sys/kernel/random/boot_id') || '')
 	};
 	const us = updater_status();
 	if (us != null)

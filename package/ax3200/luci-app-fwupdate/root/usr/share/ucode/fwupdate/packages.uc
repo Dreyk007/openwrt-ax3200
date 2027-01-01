@@ -1023,6 +1023,7 @@ function restore_once(early) {
 	st.error = null;
 	st.result = res;
 	st.finished = time();
+	st.boot_id = boot_id;
 	// the router restarts after any change of packages since this boot: their services,
 	// network protocols (netifd only reads those when it starts) and firewall rules then
 	// start as after a boot

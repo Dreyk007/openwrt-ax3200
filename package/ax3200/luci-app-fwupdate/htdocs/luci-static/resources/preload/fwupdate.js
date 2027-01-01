@@ -86,7 +86,7 @@ function apply(d) {
 	const own = ownPage();
 	if (own) {
 		if (restoreModal)
-			restoreModal.update(null);
+			restoreModal.close();
 	}
 	else {
 		if (!restoreModal)

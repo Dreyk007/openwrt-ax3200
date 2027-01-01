@@ -3838,6 +3838,163 @@ upd_finish() { # <rc>: restore the saved world and the real wget, then return <r
     return "$rc"
 }
 
+upd_modal_test() {
+    local rc=0
+    r 'cat /www/luci-static/resources/fwupdate/common.js' > "$W/fwu-common.min.js" || return 1
+    python3 - "$W/fwu-common.min.js" "$W/fwu-modal-test.uc" <<'PY' || return 1
+import re, sys
+src = open(sys.argv[1]).read()
+out = open(sys.argv[2], 'w')
+names = ['restartText', 'rebootPending', 'restoreStep', 'createRestoreModal']
+funcs = []
+for name in names:
+    m = re.search(r'function\s+' + re.escape(name) + r'\s*\(', src)
+    if not m:
+        sys.stderr.write('missing ' + name + '\n'); sys.exit(1)
+    i = src.index('{', m.end())
+    depth = 0; j = i; quote = None; esc = False
+    while j < len(src):
+        c = src[j]
+        if quote:
+            if esc: esc = False
+            elif c == '\\': esc = True
+            elif c == quote: quote = None
+        else:
+            if c in '\"\'`': quote = c
+            elif c == '{': depth += 1
+            elif c == '}':
+                depth -= 1
+                if depth == 0:
+                    j += 1; break
+        j += 1
+    funcs.append(src[m.start():j])
+# ucode has no typeof; the harness uses this only for the status check inside update().
+# The installed common.js is minified (typeof d!='object').
+funcs = [re.sub(r"typeof d\s*!=\s*'object'", '!is_obj(d)', f) for f in funcs]
+out.write(r'''let log = [];
+let shown = false;
+let waits = [];
+let error = null;
+function _(s) { return { text: s, format: function(x) { return s + " " + x; } }; }
+function is_obj(v) { return type(v) == "object"; }
+function E(tag, a, b) { return { style: {}, firstElementChild: { style: {} } }; }
+let ui = { showModal: function(t, c) { shown = true; push(log, "show"); }, hideModal: function() { shown = false; push(log, "hide"); } };
+let dom = { content: function() {} };
+let window = { clearInterval: function() {}, setInterval: function() { return 1; }, location: { host: "h", href: "" } };
+function waitForRestart(hosts, cb) { return { then: function(ok, fail) { push(waits, [ok, fail]); } }; }
+function updatePageUrl(o) { return o + "/x"; }
+function showWaitError(w, r) { shown = true; error = w; push(log, "error " + w); }
+function secondsLeft() { return 1; }
+function installLater() { return { then: function(a, b) {} }; }
+''')
+out.write('\n'.join(funcs))
+out.write(r'''
+function reset() {
+    log = [];
+    shown = false;
+    waits = [];
+    error = null;
+    window.location.href = "";
+    return createRestoreModal();
+}
+function fail(msg) { print("FAIL ", msg, "\n"); die(msg); }
+function ok(cond, msg) { if (!cond) fail(msg); }
+function p(state, reboot, finished, boot_id) {
+    let r = { state: state, reboot: reboot, finished: finished };
+    if (boot_id) r.boot_id = boot_id;
+    return r;
+}
+function st(pk, extra) {
+    let r = { off: false, booted: 1000, boot_id: "B", packages: pk };
+    if (extra) for (let k in extra) r[k] = extra[k];
+    return r;
+}
+
+let m = reset();
+m.update(st(p("done", true, 2000, "B")));
+ok(shown, "restart: modal shown");
+ok(length(waits) == 1, "restart: waiting for the router");
+waits[0][0]("http://r");
+ok(window.location.href == "http://r/x", "restart: redirects to the update page");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+waits[0][1]("down");
+ok(error == "down", "restart that does not happen: error down");
+let l = length(log);
+m.update(st(p("done", true, 2000, "B")));
+ok(length(log) == l, "restart that does not happen: later polls do not change the error");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+m.update(7);
+ok(shown, "bare rpc answer while restarting: modal stays");
+waits[0][0]("http://r");
+ok(window.location.href == "http://r/x", "bare rpc answer: still redirects");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+m.update(null);
+ok(shown, "update(null) while restarting: modal stays");
+waits[0][0]("http://r");
+ok(window.location.href == "http://r/x", "update(null) while restarting: still redirects");
+
+m = reset();
+m.update(st(p("pending", false, 0, null)));
+ok(shown, "pending: modal shown");
+m.update(null);
+ok(!shown, "update(null) while not restarting: modal closes");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+m.update(st(p("done", true, 2000, "B"), { boot_id: "C" }));
+ok(!shown, "new boot id: modal closes");
+ok(window.location.href == "", "new boot id: no redirect");
+
+ok(rebootPending({ booted: 1000, packages: { state: "done", reboot: true, finished: 2000 } }), "older core, clock behind: pending");
+ok(!rebootPending({ booted: 3000, packages: { state: "done", reboot: true, finished: 2000 } }), "older core, clock ahead: not pending");
+ok(rebootPending({ booted: 3000, boot_id: "B", packages: { state: "done", reboot: true, finished: 2000, boot_id: "B" } }), "new core, same boot id, clock behind: pending");
+ok(!rebootPending({ booted: 1000, boot_id: "B", packages: { state: "done", reboot: true, finished: 2000, boot_id: "C" } }), "new core, other boot id, clock behind: not pending");
+ok(!rebootPending({ booted: 1000 }), "status without packages: not pending");
+ok(rebootPending({ booted: 1000, boot_id: "B", packages: { state: "failed", reboot: true, finished: 2000, boot_id: "B" } }), "failed with a restart: pending");
+
+m = reset();
+m.update(st(p("failed", true, 2000, "B")));
+ok(shown, "failed with a restart: modal shown");
+ok(length(waits) == 1, "failed with a restart: waiting for the router");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+m.update({ off: true, installed: {}, build: { name: "x", features: {} }, support: "" });
+ok(!shown, "off while restarting: modal closes");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+m.update(st(null));
+ok(!shown, "a status without packages while restarting: modal closes");
+
+m = reset();
+m.update(st(p("done", true, 2000, "B")));
+ok(shown, "restart window: modal shown");
+m.close();
+ok(!shown, "leaving the page: modal hidden");
+m.update(st(p("done", true, 2000, "B")));
+ok(shown, "coming back during the restart window: modal shown again");
+ok(length(waits) == 2, "coming back during the restart window: waiting again for the router");
+print("ok\n");
+''')
+out.close()
+PY
+    r 'cat > /tmp/fwupdate-modal-test.uc' < "$W/fwu-modal-test.uc" || return 1
+    r 'ucode /tmp/fwupdate-modal-test.uc' > "$W/fwu-modal-test.txt" 2>&1 || rc=1
+    r 'rm -f /tmp/fwupdate-modal-test.uc'
+    if [ "$rc" -ne 0 ] || ! grep -q '^ok$' "$W/fwu-modal-test.txt"; then
+        cat "$W/fwu-modal-test.txt"
+        return 1
+    fi
+    return 0
+}
+
 t_upd_missing_package() {
     local rc=0
     upd_list '[{"name":"no-such-package","entry":"no-such-package","conflict":false,"tag":"","version":"1","source":"repo"}]' '["kmod-amazon-ena"]' || return 1
@@ -5174,6 +5331,32 @@ t_upd_distfeeds() {
     r 'logread | grep -q "the distfeeds.list was restored from /rom"' || { echo "no repair log line"; return 1; }
 }
 
+t_upd_restart_boot_id() {
+    local now old_id out
+    old_id="$(r 'cat /proc/sys/kernel/random/boot_id')" || return 1
+    now="$(r 'date +%s')" || return 1
+    printf '%s\n' "{\"state\":\"done\",\"target\":\"$FWU_TAG\",\"attempts\":1,\"finished\":$now,\"reboot\":true,\"boot_id\":\"old-boot\",\"result\":{\"installed\":[],\"deps\":0,\"removed\":[],\"replaced\":[],\"disabled\":[],\"failed\":[],\"manual\":[],\"changed\":[]}}" | r 'cat > /etc/fwupdate/restore.json' || return 1
+    r '/etc/init.d/sysntpd stop' >/dev/null 2>&1 || true
+    r "date -s @$((now - 120 * 86400))" >/dev/null 2>&1 || return 1
+    out="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+s = json.load(sys.stdin); p = s.get("packages") or {}
+assert s.get("boot_id") and p.get("boot_id") == "old-boot", s
+assert s["boot_id"] != p["boot_id"]
+assert p.get("finished", 0) >= s.get("booted", 0), s
+' || return 1
+    printf '%s\n' "{\"state\":\"done\",\"target\":\"$FWU_TAG\",\"attempts\":1,\"finished\":$now,\"reboot\":true,\"boot_id\":\"$old_id\",\"result\":{\"installed\":[],\"deps\":0,\"removed\":[],\"replaced\":[],\"disabled\":[],\"failed\":[],\"manual\":[],\"changed\":[]}}" | r 'cat > /etc/fwupdate/restore.json' || return 1
+    out="$(r 'ubus call luci.fwupdate status')" || return 1
+    printf '%s' "$out" | python3 -c 'import json, sys
+s = json.load(sys.stdin); p = s.get("packages") or {}
+assert s.get("boot_id") and p.get("boot_id") == s.get("boot_id"), s
+' || return 1
+    upd_modal_test || return 1
+    r "date -s @$now" >/dev/null 2>&1 || return 1
+    r '/etc/init.d/sysntpd start' >/dev/null 2>&1 || true
+    r 'rm -f /etc/fwupdate/restore.json' || return 1
+}
+
 test_update_group() {
     local rel line out f0
     group_start
@@ -5338,6 +5521,7 @@ EOS
     r "sed -i '\\,upd-repo/packages.adb,d; \\,upd-repo-nowpad/packages.adb,d; \\,upd-repo-down/packages.adb,d' /etc/apk/repositories.d/customfeeds.list" || true
     r 'rm -f /etc/apk/keys/fwu-upd.pub' || true
     check "an empty or missing distfeeds.list comes back from /rom; comments stay; nothing with build updates off; again after a reboot" t_upd_distfeeds
+    check "the restart notice uses the boot id, not the clock before NTP" t_upd_restart_boot_id
     r 'cp /etc/fwupdate/packages.user.json /etc/fwupdate/packages.json; rm -f /etc/fwupdate/packages.user.json /etc/fwupdate/restore.json; true'
     if [ -f "$W/doh-flash-own.txt" ]; then while IFS= read -r line; do info "flash capture: $line"; done < "$W/doh-flash-own.txt"; fi
     [ "$FAILS" -eq "$f0" ] && FWU_UPDATE_DONE=1

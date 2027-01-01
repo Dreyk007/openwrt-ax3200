@@ -197,7 +197,14 @@ function restartText(d) {
 /* a restore that has just ended and restarts the router in a moment */
 function rebootPending(d) {
 	const pk = d && d.packages;
-	return !!(pk && pk.reboot && d.booted && pk.finished >= d.booted);
+	if (!(pk && pk.reboot))
+		return false;
+	/* the boot id is independent of the clock, which is wrong until NTP after a boot;
+	 * an older core has no boot_id in the status, then the time of the last boot is all
+	 * there is */
+	if (pk.boot_id && d.boot_id)
+		return pk.boot_id == d.boot_id;
+	return !!(d.booted && pk.finished >= d.booted);
 }
 /* END PACKAGES */
 
@@ -442,7 +449,7 @@ function restoreStep(d) {
  */
 function createRestoreModal(onChange) {
 	let open = false, key = null, lead = null, text = null, bar = null, note = null, cancel = null;
-	let restarting = false, timer = null;
+	let restarting = false, restartSeq = 0, timer = null;
 
 	function stopCountdown() {
 		window.clearInterval(timer);
@@ -458,6 +465,7 @@ function createRestoreModal(onChange) {
 	}
 
 	function close() {
+		restartSeq++;
 		stopCountdown();
 		if (open) {
 			ui.hideModal();
@@ -466,8 +474,16 @@ function createRestoreModal(onChange) {
 	}
 
 	function update(d) {
-		if (restarting)
+		if (restarting) {
+			/* rpcd can answer with a bare number while it restarts; that is no status */
+			if (typeof d != 'object' || !d || !('off' in d))
+				return;
+			if (!rebootPending(d)) {
+				restarting = false;
+				close();
+			}
 			return;
+		}
 		const step = restoreStep(d);
 		if (!step) {
 			close();
@@ -515,9 +531,14 @@ function createRestoreModal(onChange) {
 		lead.style.display = note.style.display = step.restarting ? 'none' : '';
 		if (step.restarting) {
 			restarting = true;
-			waitForRestart([ window.location.host ], null).then(function(origin) {
+			const seq = ++restartSeq;
+			waitForRestart([ window.location.host ], null, function() { return seq != restartSeq; }).then(function(origin) {
+				if (seq != restartSeq)
+					return;
 				window.location.href = updatePageUrl(origin);
 			}, function(why) {
+				if (seq != restartSeq)
+					return;
 				/* restarting stays set: the next poll must not replace the error with
 				 * another wait for the same restart */
 				close();
@@ -526,7 +547,7 @@ function createRestoreModal(onChange) {
 		}
 	}
 
-	return { update: update, close: close };
+	return { update: update, close: function() { restarting = false; close(); } };
 }
 /* END PACKAGES */
 
