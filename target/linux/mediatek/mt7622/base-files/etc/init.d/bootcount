@@ -22,46 +22,50 @@ boot() {
 			return 0
 		[ -f /etc/fw_env.config ] || echo "/dev/mtd3 0x0 0x10000 0x40000" > /etc/fw_env.config
 		[ -f /etc/fw_sys.config ] || echo "/dev/mtd4 0x0 0x10000 0x40000" > /etc/fw_sys.config
-		# On a bad CRC fw_printenv warns and falls back to its built-in default environment;
+		local nv_env nv_err nv_bad nv_want="boot_wait on
+uart_en 1
+boot_fw1 run boot_rd_img;bootm
+flag_boot_rootfs 0
+flag_boot_success 1
+flag_last_success 1
+flag_try_sys1_failed 0
+flag_try_sys2_failed 0"
+		# Reads the whole environment at once: a failed read of one key must not pass for a wrong
+		# value. On a bad CRC fw_printenv warns and falls back to its built-in default environment;
 		# fw_setenv would then write that default, with the change, over the vendor's environment.
-		# Only a failed read or that message stops the script; another warning from a later
+		# Only a failed read or that message counts as unreadable; another warning from a later
 		# u-boot-tools must not switch this protection off.
-		local nv_err nv_rc nv_stop nv_reason nv_failed
-		nv_err="$(fw_printenv 2>&1 >/dev/null)"
-		nv_rc=$?
-		nv_stop=
-		[ "$nv_rc" -ne 0 ] && nv_stop=1
-		case "$nv_err" in
-			*"default environment"*|*"Bad CRC"*) nv_stop=1 ;;
-		esac
-		if [ -n "$nv_stop" ]; then
-			nv_reason="$(printf '%s\n' "$nv_err" | head -n 1)"
-			[ -n "$nv_reason" ] || nv_reason="fw_printenv exited $nv_rc"
-			logger -p daemon.err "bootcount: xiaomi ax6s/ax3200 nvram unreadable: $nv_reason; keys not verified: boot_wait uart_en boot_fw1 flag_boot_rootfs flag_boot_success flag_last_success flag_try_sys1_failed flag_try_sys2_failed"
+		nv_read() {
+			local rc
+			nv_env="$(fw_printenv 2>/tmp/bootcount.err)"
+			rc=$?
+			nv_err="$(cat /tmp/bootcount.err)"
+			rm -f /tmp/bootcount.err
+			case "$nv_err" in
+				*"default environment"*|*"Bad CRC"*) rc=1 ;;
+			esac
+			[ "$rc" -eq 0 ] && return 0
+			nv_err="$(printf '%s\n' "$nv_err" | head -n 1)"
+			logger -p daemon.err "bootcount: xiaomi ax6s/ax3200 nvram unreadable: ${nv_err:-fw_printenv exited $rc}; keys not verified:" $(printf '%s\n' "$nv_want" | cut -d ' ' -f 1)
 			return 1
-		fi
-		nv_failed=
-		nv_check() { # key value
-			local cur
-			cur="$(fw_printenv -n "$1" 2>/dev/null)"
-			[ "$cur" = "$2" ] && return 0
-			if ! fw_setenv "$1" "$2"; then
-				nv_failed="$nv_failed $1"
-				return 1
-			fi
-			cur="$(fw_printenv -n "$1" 2>/dev/null)"
-			[ "$cur" = "$2" ] || { nv_failed="$nv_failed $1"; return 1; }
 		}
-		nv_check boot_wait on
-		nv_check uart_en 1
-		nv_check boot_fw1 "run boot_rd_img;bootm"
-		nv_check flag_boot_rootfs 0
-		nv_check flag_boot_success 1
-		nv_check flag_last_success 1
-		nv_check flag_try_sys1_failed 0
-		nv_check flag_try_sys2_failed 0
-		if [ -n "$nv_failed" ]; then
-			logger -p daemon.err "bootcount: xiaomi ax6s/ax3200 nvram error, keys not verified:$nv_failed"
+		# the "key value" lines of nv_want that the environment does not have
+		nv_wrong() {
+			local key value
+			printf '%s\n' "$nv_want" | while read -r key value; do
+				printf '%s\n' "$nv_env" | grep -qxF "$key=$value" || echo "$key $value"
+			done
+		}
+		nv_read || return 1
+		nv_bad="$(nv_wrong)"
+		if [ -n "$nv_bad" ]; then
+			# all corrections in one write of the flash, then the whole environment again
+			printf '%s\n' "$nv_bad" | fw_setenv -s -
+			nv_read || return 1
+			nv_bad="$(nv_wrong)"
+		fi
+		if [ -n "$nv_bad" ]; then
+			logger -p daemon.err "bootcount: xiaomi ax6s/ax3200 nvram error, keys not verified:" $(printf '%s\n' "$nv_bad" | cut -d ' ' -f 1)
 			return 1
 		fi
 		logger "bootcount: xiaomi ax6s/ax3200 nvram verified"

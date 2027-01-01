@@ -691,7 +691,8 @@ t_custom_settings() {
 # The AX6S boot flags: the file is target specific, so the bench copies it from the source tree and
 # runs it with mock environment tools on a file. A read of the whole environment must succeed
 # before any write: on a bad CRC the router's fw_setenv would save its built-in default over the
-# vendor environment. A failed write or a value that does not read back is not "verified".
+# vendor environment. A failed write or a value that does not read back is not "verified", and a
+# read of a single key that fails is no reason to write.
 t_bootcount_flags() {
     r 'mkdir -p /tmp/bc /tmp/bcbin /tmp/bcenv; cat > /tmp/bc/bootcount; chmod +x /tmp/bc/bootcount' \
         < "$REPO/target/linux/mediatek/mt7622/base-files/etc/init.d/bootcount" || return 1
@@ -709,12 +710,14 @@ case "$mode" in
     warn) echo 'Warning: something harmless' >&2 ;;
 esac
 if [ "$1" = -n ]; then
+    [ "$mode" = keyread ] && { echo "Read error on env: I/O error" >&2; exit 1; }
     [ "$mode" = badcrc ] && { echo "## Error: "$2" not defined" >&2; exit 1; }
     [ -f "$ENVFILE" ] || exit 1
     grep -q "^$2=" "$ENVFILE" || { echo "## Error: "$2" not defined" >&2; exit 1; }
     sed -n "s/^$2=//p" "$ENVFILE" | head -n 1
     exit 0
 fi
+[ "$mode" = latecrc ] && [ -f "$WRITELOG" ] && mode=badcrc
 if [ "$mode" = badcrc ]; then echo 'Warning: Bad CRC, using default environment' >&2; echo bootcmd=default; exit 0; fi
 [ -f "$ENVFILE" ] || exit 1
 cat "$ENVFILE"
@@ -724,12 +727,19 @@ cat > /tmp/bcbin/fw_setenv <<'X'
 echo "$*" >> "$WRITELOG"
 mode=$ENVMODE
 [ -f "$MODEFILE" ] && mode=ok
-case "$mode" in unreadable|fail) exit 1;; silent) exit 0;; badcrc)
-    { echo bootcmd=default; echo "$1=$2"; } > "$ENVFILE"; echo ok > "$MODEFILE"; exit 0;; esac
-if grep -q "^$1=" "$ENVFILE"; then
-    sed "s|^$1=.*|$1=$2|" "$ENVFILE" > "$ENVFILE.tmp" && mv "$ENVFILE.tmp" "$ENVFILE"
+set_key() {
+    case "$mode" in badcrc) { echo bootcmd=default; echo "$1=$2"; } > "$ENVFILE"; echo ok > "$MODEFILE"; return;; esac
+    if grep -q "^$1=" "$ENVFILE"; then
+        sed "s|^$1=.*|$1=$2|" "$ENVFILE" > "$ENVFILE.tmp" && mv "$ENVFILE.tmp" "$ENVFILE"
+    else
+        echo "$1=$2" >> "$ENVFILE"
+    fi
+}
+case "$mode" in unreadable|fail) exit 1;; silent) exit 0;; esac
+if [ "$1" = -s ]; then
+    while read -r key value; do set_key "$key" "$value"; done
 else
-    echo "$1=$2" >> "$ENVFILE"
+    set_key "$1" "$2"
 fi
 X
 chmod +x /tmp/bcbin/fw_printenv /tmp/bcbin/fw_setenv
@@ -771,6 +781,10 @@ good 1;      got unreadable unreadable 1 0 no flag_boot_success "Error: environm
 good 0;      got harmless-warning warn 0 1 yes "" ""
 good 1;      got bad-crc badcrc 1 0 no flag_boot_success "Warning: Bad CRC, using default environment"
 good 1;      got good-again ok 0 0 yes ""
+good 1;      got key-read-fails keyread 0 0 yes ""
+good 0 uart_en; got two-in-one-write ok 0 1 yes ""
+good 0;      got crc-after-write latecrc 1 1 no flag_boot_success "Warning: Bad CRC, using default environment"
+grep -q "^SN=keep-me$" "$ENVFILE" || { echo "a correction lost another key"; rc=1; }
 [ -n "$C1" ] && rm -f /etc/fw_env.config
 [ -n "$C2" ] && rm -f /etc/fw_sys.config
 echo "$B" > /tmp/sysinfo/board_name
